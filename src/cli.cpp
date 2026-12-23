@@ -53,7 +53,7 @@ int cli(QStringList args) {
                 << v["irResistance"].toString() << "    " << v["irTime"].toString() << '\n'
                 << "Wait for button    " << (v["waitForButton"].toBool() ? "On" : "Off")
                 << "    Safety switch    " << (v["safetySwitch"].toBool() ? "On" : "Off") << '\n'
-                << v["wireCount"].toInt() << " wires    " << v["nets"].toList().size() << " nets\n";
+                << "WIRE instructions    " << v["wireCount"].toInt() << "    Nets    " << v["nets"].toList().size() << '\n';
             for (const auto &net : v["nets"].toList()) out << "  " << net.toStringList().join("   ") << '\n';
         }
         return 0;

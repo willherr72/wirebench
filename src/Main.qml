@@ -275,7 +275,7 @@ ApplicationWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         Heading {text: qsTr("Wire nets"); Layout.fillWidth: true}
-                        Tag {text: qsTr("%1 wires    /    %2 nets").arg(win.doc.wireCount || 0).arg(netList.count)}
+                        Tag {text: qsTr("WIRE instructions %1    /    Nets %2").arg(win.doc.wireCount || 0).arg(netList.count)}
                     }
                     Hint {text: qsTr("Each row groups the pins joined by WIRE instructions.")}
                     Rule {}

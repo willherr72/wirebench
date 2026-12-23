@@ -92,7 +92,13 @@ class Names(unittest.TestCase):
         preview = self.call("copy-names", self.src, lv, "--output", self.dst)
         loaded = self.call("check", self.dst)
         self.assertEqual(loaded["labels"], preview["updates"])
-        self.assertEqual(loaded["pairs"], self.call("check", lv)["pairs"])
+        original = self.call("check", lv)
+        self.assertEqual(loaded["pairs"][0]["stepLabel"], "cmpCoilRes(..1TWR1S..)")
+        self.assertEqual(len(loaded["pairs"]), len(original["pairs"]))
+        for pair, before in zip(loaded["pairs"], original["pairs"]):
+            self.assertEqual(pair["stepLabel"], pair["generatedLabel"])
+            for key in ("from", "to", "expected", "tolerance", "settle"):
+                self.assertEqual(pair[key], before[key])
         self.assertIn(b'""J1-001 (RUN-P)""', self.dst.read_bytes())
         self.assertIn(b'""J2-001 (RET-S)""', self.dst.read_bytes())
         for contents in (self.dst.read_bytes(), self.dst.read_bytes().split(b"CUSTOM_LABELS")[0]):
@@ -101,6 +107,37 @@ class Names(unittest.TestCase):
         self.assertEqual(self.call("copy-names", self.dst, self.dst)["updates"], {})
         self.src.write_bytes(b"NETNAMES\nBEGIN\n GND, J2-001\nEND\n")
         self.assertEqual(self.call("copy-names", self.src, lv)["updates"], {"J2-001": "GND-S"})
+
+    def test_export_preserves_codes_until_regenerated(self):
+        data = lv.read_bytes().replace(b"\n", b"\r\n")
+        data = data.replace(b"LABEL, J1-001-J2-001", b"LABEL, cmpCoilRes(..ABC123..)")
+        self.src.write_bytes(data)
+        args = ["--name", "J1-001=GND", "--name", "J2-001=GND",
+                "--pair", "J1-001,J2-001,330.5,10,0.12"]
+        kept = self.call("export", self.src, self.dst, *args)
+        self.assertEqual(kept["pairs"][0]["stepLabel"], "cmpCoilRes(..ABC123..)")
+        self.assertEqual(kept["pairs"][0]["generatedLabel"], "cmpCoilRes(..P1EX1B..)")
+        self.assertEqual(len(kept["labelChanges"]), 168)
+        out = self.dst.with_name("regenerated.txt")
+        result = self.call("export", self.src, out, "--regenerate-labels", *args)
+        self.assertEqual(len(result["labelChanges"]), 169)
+        self.assertEqual(out.read_bytes(), self.dst.read_bytes().replace(b"..ABC123..", b"..P1EX1B.."))
+        self.assertEqual(self.src.read_bytes(), data)
+        self.assertEqual(self.call("check", out)["labelChanges"], [])
+        self.assertEqual(self.call("check", out)["pairs"][0]["stepLabel"], "cmpCoilRes(..P1EX1B..)")
+        self.call("export", self.src, out, "--regenerate-labels", ok=False)
+
+    def test_explicit_regeneration_only_changes_instruction_labels(self):
+        result = self.call("export", lv, self.dst, "--regenerate-labels")
+        self.assertEqual(result["pairs"][0]["stepLabel"], "cmpCoilRes(..KZJY8V..)")
+        self.assertEqual(result["pairs"][1]["stepLabel"], "cmpCoilRes(..2FBYBT..)")
+        self.assertEqual(result["edited"], 0)
+        data = self.dst.read_bytes()
+        for pair in result["pairs"]:
+            label = pair["stepLabel"]
+            self.assertRegex(label, r"^cmpCoilRes\(\.\.[0-9A-FHJKLMNPR-Z]{6}\.\.\)$")
+            data = data.replace(label.encode(), (pair["from"] + "-" + pair["to"]).encode())
+        self.assertEqual(data, lv.read_bytes())
 
     def test_invalid_sources_do_not_write(self):
         for bad in (b"", b"PROGRAM\x00", b"x" * 1048577, b"J1-001, A\nJ1-1, A",

@@ -42,6 +42,8 @@ class Backend : public QObject {
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool updateNames(const QVariantMap &names);
     Q_INVOKABLE bool updatePair(int i, QString expected, QString tolerance, QString settle);
+    Q_INVOKABLE bool regenerateLabel(int i);
+    Q_INVOKABLE bool regenerateLabels();
     Q_INVOKABLE void clearMessage() { report({}); }
   signals:
     void changed();

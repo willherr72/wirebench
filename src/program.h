@@ -5,6 +5,8 @@
 
 struct Check {
     QString from, to, expected, tolerance, settle;
+    // Empty for an automatic label. Pair IDs always stay physical.
+    QString fixedLabel;
     QString id() const { return from + "-" + to; }
     QString description() const;
     QString kind() const;
@@ -20,6 +22,9 @@ class Program {
     QString parse(QByteArray bytes);
     QString validate() const;
     QByteArray bytes() const;
+    void generateLearnLabels();
+    QString generatedLabel(const Check &check) const;
+    QString stepLabel(const Check &check) const;
     QStringList rows, columns;
     QList<Check> checks;
     QMap<QString, QString> labels;
@@ -28,6 +33,7 @@ class Program {
     int index(const QString &from, const QString &to) const;
 
   private:
+    QString arguments(const Check &check) const;
     bool crlf = false;
     QString header, footer;
 };

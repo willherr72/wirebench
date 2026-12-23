@@ -750,6 +750,29 @@ ApplicationWindow {
                                 ActionBtn {text: qsTr("Reset"); enabled: win.pending; onClicked: {win.reset(); backend.clearMessage()}}
                             }
                             Rule {Layout.topMargin: 8; Layout.bottomMargin: 8}
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Tag {text: qsTr("STEP LABEL"); Layout.fillWidth: true}
+                                ActionBtn {
+                                    objectName: "regenerateLabel"
+                                    text: qsTr("Regenerate")
+                                    horizontalPadding: 8
+                                    enabled: !win.pending && win.pair.stepLabel !== win.pair.generatedLabel
+                                    onClicked: backend.regenerateLabel(win.selected)
+                                }
+                            }
+                            Txt {
+                                objectName: "stepLabel"
+                                Layout.fillWidth: true
+                                text: win.pair.stepLabel || ""
+                                font.family: "monospace"
+                                color: win.teal
+                            }
+                            Hint {
+                                visible: !win.pending && win.pair.stepLabel !== win.pair.generatedLabel
+                                text: qsTr("Calculated  %1").arg(win.pair.generatedLabel || "")
+                            }
+                            Rule {Layout.topMargin: 4; Layout.bottomMargin: 6}
                             Tag {text: qsTr("ORIGINAL CHECK")}
                             Txt {Layout.fillWidth: true; text: win.pair.original || ""; font.family: "monospace"; font.pixelSize: 13}
                             Hint {text: qsTr("The grid uses k for kilohms. A dot means open.")}
@@ -1183,6 +1206,10 @@ ApplicationWindow {
                 ? qsTr("Standalone labels use up to 30 letters, digits, _ or -. No leading digits or pin addresses. Labels are saved as entered.")
                 : qsTr("Enter the signal on each side. Wirebench adds -P to J1 and -S to J2 for the report. Blank fields keep the bare pin.")}
             Hint {
+                visible: win.loaded
+                text: qsTr("Applying names generates cmpCoilRes labels for Learn checks. Existing codes are preserved.")
+            }
+            Hint {
                 visible: win.hipot
                 text: qsTr("Only highlighted pins have wires. Fill blanks leaves unconnected pins alone.")
             }
@@ -1344,7 +1371,7 @@ ApplicationWindow {
         objectName: "review"
         readonly property var notices: [...(win.doc.netChanges || []),
             ...(win.doc.unusedLabels || []).map(pin => qsTr("Unconnected    %1 (%2)").arg(pin).arg(win.labels[pin] || ""))]
-        readonly property var lines: [...notices, ...(win.doc.changes || [])]
+        readonly property var lines: [...notices, ...(win.doc.changes || []), ...(win.doc.labelChanges || [])]
         onOpened: changes.positionViewAtBeginning()
         width: Math.min(win.width-64,760)
         height: Math.min(win.height-64,525)
@@ -1355,7 +1382,20 @@ ApplicationWindow {
             Hint {
                 text: win.standalone ? qsTr("Standalone .wir    /    %1 net changes    /    %2 label changes").arg((win.doc.netChanges || []).length).arg((win.doc.changes || []).length) : win.hipot
                     ? qsTr("Cirris 4250 DC HiPot    /    Changes since opening %1").arg((win.doc.changes || []).length)
-                    : qsTr("%1 checks    /    %2 changes since opening").arg(win.pairs.length).arg((win.doc.changes || []).length)
+                    : qsTr("%1 checks    /    %2 changes since opening").arg(win.pairs.length).arg(review.lines.length)
+            }
+            RowLayout {
+                visible: win.loaded
+                Layout.fillWidth: true
+                Hint {
+                    text: qsTr("Step labels changed    %1").arg((win.doc.labelChanges || []).length)
+                }
+                ActionBtn {
+                    objectName: "regenerateAllLabels"
+                    text: qsTr("Regenerate all step labels")
+                    enabled: win.doc.differentLabels > 0
+                    onClicked: backend.regenerateLabels()
+                }
             }
             Rule {}
             ListView {

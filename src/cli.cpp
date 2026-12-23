@@ -14,7 +14,7 @@ int cli(QStringList args) {
     const bool json = args.removeAll("--json");
     const QString usage = "wirebench [open] [FILE]\nwirebench check FILE [--json]\n"
                           "wirebench export INPUT OUTPUT [--name PIN=SIGNAL] [--pair "
-                          "J1-001,J2-001,OHMS|INF,PERCENT,SECONDS] [--json]\n"
+                          "J1-001,J2-001,OHMS|INF,PERCENT,SECONDS] [--regenerate-labels] [--json]\n"
                           "wirebench hipot INPUT [--output NEW.txt] [--dw-voltage V] [--dw-current uA] "
                           "[--dw-dwell ms] [--ir-voltage V] [--ir-resistance MOhm] [--ir-time ms] "
                           "[--name PIN=SIGNAL] [--add-wire J1-PIN,J2-PIN] [--remove-wire J1-PIN,J2-PIN] "
@@ -123,6 +123,7 @@ int cli(QStringList args) {
         }
         summary["file"] = doc["file"];
         summary["changes"] = doc["changes"];
+        if (doc.contains("labelChanges")) summary["labelChanges"] = doc["labelChanges"];
         if (!output.isEmpty()) summary["output"] = output;
         if (json) out << QJsonDocument::fromVariant(summary).toJson(QJsonDocument::Compact) << '\n';
         else {
@@ -228,19 +229,26 @@ int cli(QStringList args) {
     if (!b.load(args[1])) return fail(b.message());
     if (write) {
         QVariantMap names;
-        for (int i = 3; i < args.size(); i += 2) {
-            const auto val = args.value(i + 1);
-            if (args[i] == "--name" && val.contains('=')) {
+        bool regenerate = false;
+        for (int i = 3; i < args.size();) {
+            const auto option = args[i++];
+            if (option == "--regenerate-labels" && !regenerate) {
+                regenerate = true;
+                continue;
+            }
+            const auto val = args.value(i++);
+            if (option == "--name" && val.contains('=')) {
                 auto pin = val.section('=', 0, 0);
                 if (names.contains(pin)) return fail("Repeated pin name.");
                 names[pin] = val.section('=', 1);
-            } else if (args[i] == "--pair" && val.count(',') == 4) {
+            } else if (option == "--pair" && val.count(',') == 4) {
                 auto p = val.split(',');
                 if (!b.updatePair(b.current().index(p[0], p[1]), p[2], p[3], p[4])) return fail(b.message());
             } else
                 return fail(usage);
         }
-        if (!b.updateNames(names) || !b.save(args[2])) return fail(b.message());
+        if (!b.updateNames(names) || (regenerate && !b.regenerateLabels()) || !b.save(args[2]))
+            return fail(b.message());
     }
     auto summary = b.view();
     summary.remove("ids");
@@ -254,7 +262,10 @@ int cli(QStringList args) {
             << summary["resistance"].toInt() << " resistance\n"
             << summary["unnamed"].toInt() << " unnamed pins, " << summary["missing"].toInt()
             << " missing pairs in grid\n";
-        if (write) out << b.message() << '\n';
+        if (write) {
+            out << summary["labelChanges"].toStringList().size() << " step labels changed\n";
+            out << b.message() << '\n';
+        }
     }
     return 0;
 }

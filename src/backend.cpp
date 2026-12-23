@@ -218,6 +218,7 @@ QString Backend::prepareNames(Document &document, const QVariantMap &names) cons
             next.labels[pin] = value;
         }
     }
+    if (next.labels != current().labels) next.generateLearnLabels();
     return next.validate();
 }
 
@@ -267,6 +268,20 @@ bool Backend::updatePair(int i, QString expected, QString tolerance, QString set
     c.expected = expected.trimmed().toUpper();
     c.tolerance = tolerance.trimmed();
     c.settle = settle.trimmed();
+    if (c.description() != current().checks[i].description()) next.generateLearnLabels();
+    return apply(next);
+}
+bool Backend::regenerateLabel(int i) {
+    if (history.isEmpty() || isHipot() || isStandalone() || i < 0 || i >= current().checks.size())
+        return report(tr("Select an existing pair."));
+    Program next = current();
+    next.checks[i].fixedLabel.clear();
+    return apply(next);
+}
+bool Backend::regenerateLabels() {
+    if (history.isEmpty() || isHipot() || isStandalone()) return report(tr("Select an existing pair."));
+    Program next = current();
+    for (auto &check : next.checks) check.fixedLabel.clear();
     return apply(next);
 }
 void Backend::undo() {
@@ -303,8 +318,8 @@ QVariantMap Backend::view() const {
     const auto &p = current(), &base = std::get<Program>(history.first());
     QVariantList pairs;
     QVariantMap ids, labels;
-    QStringList changes;
-    int opens = 0, wires = 0, edited = 0;
+    QStringList changes, labelChanges;
+    int opens = 0, wires = 0, edited = 0, differentLabels = 0;
     for (const auto &pin : p.rows + p.columns) {
         auto name = p.labels.value(pin), original = base.labels.value(pin);
         if (!name.isEmpty()) labels.insert(pin, name);
@@ -315,6 +330,11 @@ QVariantMap Backend::view() const {
     int i = 0;
     for (const auto &c : p.checks) {
         const auto original = base.checks[i].description();
+        const auto before = base.stepLabel(base.checks[i]);
+        const auto generated = p.generatedLabel(c);
+        const auto label = c.fixedLabel.isEmpty() ? generated : c.fixedLabel;
+        differentLabels += label != generated;
+        if (label != before) labelChanges << c.id() + "     " + before + "   →   " + label;
         const auto kind = c.kind();
         opens += kind == "open";
         wires += kind == "continuity";
@@ -326,6 +346,8 @@ QVariantMap Backend::view() const {
         ids.insert(c.id(), i++);
         pairs.append(QVariantMap{{"from", c.from},
                                  {"to", c.to},
+                                 {"stepLabel", label},
+                                 {"generatedLabel", generated},
                                  {"expected", c.expected},
                                  {"tolerance", c.tolerance},
                                  {"settle", c.settle},
@@ -341,6 +363,8 @@ QVariantMap Backend::view() const {
             {"ids", ids},
             {"labels", labels},
             {"changes", changes},
+            {"labelChanges", labelChanges},
+            {"differentLabels", differentLabels},
             {"edited", edited},
             {"missing", p.missing()},
             {"open", opens},

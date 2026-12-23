@@ -8,7 +8,7 @@ Wirebench is a native Linux editor for Cirris cable test programs. Edit low-volt
 
 | Program | What Wirebench can do |
 | --- | --- |
-| J1/J2 HD-25 Learn text with `cmpCoilRes` steps | Edit pin names and per-pair values, review changes and export a copy |
+| J1/J2 HD-25 Learn text with `cmpCoilRes` steps | Edit pin names and per-pair values, generate step labels, review changes and export a copy |
 | 4250 DC HiPot text with `WIRE` steps and one matching Standard Settings profile | Edit wire connections, name pins, review net changes, adjust six test settings and export a separate draft |
 | Standalone 4200 Series `.wir` with numeric J1/J2 points | Experimental. Inspect the program text, edit numbered nets and pin labels, then save a separate `.wir` copy |
 | Other Easy-Wire `.txt` exports, including mixed components | Use recognized name sections as a source for copying names. The electrical program remains unsupported for editing |
@@ -52,7 +52,7 @@ Without `--output`, these commands only preview the changes. In JSON, `rows` sho
 ## Edit a low-voltage program
 
 1. Open **Wirebench** from the app launcher and choose a Learn text file. **Try Learn example** uses synthetic data for practicing edits.
-2. Click **Pin names**. Enter signal names such as `GND` on each connector. The editor adds `-P` for J1 and `-S` for J2 when absent. It updates all occurrences of the point in the component arguments and writes the ordered `CUSTOM_LABELS` block. It preserves physical pins and step identifiers.
+2. Click **Pin names**. Enter signal names such as `GND` on each connector or use **Copy from file…**. The editor adds `-P` for J1 and `-S` for J2 when absent. **Apply names** updates the component arguments and the ordered `CUSTOM_LABELS` block. Physical pins and test order stay the same.
 3. **Fill blanks with PIN numbers** assigns neutral labels such as `PIN01-P`. Replace these with drawing names as needed. Blank pins can leave gaps in a downstream report. Each name must be unique on its side, including after normalizing THROUGH to THRU.
 4. Pick a cell to edit its exact expected resistance in ohms, tolerance in percent and settle time in seconds. Use a decimal point without grouping separators or units. Press **Apply** or Enter. Selecting another pair also applies a valid pending edit. Reset or Escape cancels field edits. Undo reverses an applied edit.
 5. **Review & export** shows changes from the opened file. Save to a new `.txt` filename. Existing files are protected. Reopen a saved copy to continue from it.
@@ -60,6 +60,14 @@ Without `--output`, these commands only preview the changes. In JSON, `rows` sho
 The grid shows `k` for kilohms. A dot means an explicit open check and a dash indicates a missing pair. A star next to a pin number marks a long name. Hover for details. The missing count covers the intersection of rows and columns actually present. Compare the pin selection against the drawing too.
 
 The bundled experimental Lua component treats readings above 680000 Ω as open. An `INF` check uses that rule regardless of the tolerance field. The sample encodes a continuity check as 5 Ω with 100% tolerance. A nominal 0 Ω with a percentage tolerance only matches zero. Wirebench accepts numeric expectations from 0 through 680000 Ω, tolerances from 0 through 100% and nonnegative decimal settle times. These are editor checks. Confirm acceptable measurement times and limits at the station.
+
+### Automatic cmpCoilRes step labels
+
+Learn files use pin pairs such as `J1-001-J2-001` in the instruction's `LABEL` field. Applying a name change or editing a check replaces those placeholders across the matrix with Easy-Wire-style codes. For example, the first check in the bundled example becomes `cmpCoilRes(..63L2HA..)` after naming both ends `GND`. The codes follow further name, resistance, tolerance and settle-time edits in that draft. An unedited file exports byte for byte.
+
+**Step label** shows the selected check's current label. Wirebench preserves six-character codes from an opened file, even if the calculated value differs. Choose **Regenerate** for the selected check or **Review & export → Regenerate all step labels** for the whole matrix. Review lists the label changes after the name and value changes. Undo reverses a batch in one step. **Export copy** writes the local text file for your usual import process.
+
+The calculation is based on observed exports. It uses the exact five arguments, including signal names, quotes, spaces and decimal spelling. For example, `0.03` and `.03` can give different codes. A code alone cannot verify test limits. Wirebench leaves the component script directive, HiPot programs and standalone wirelist signatures alone.
 
 ## File compatibility
 
@@ -163,7 +171,10 @@ wirebench check tests/example.txt --json
 wirebench export tests/example.txt example-edited.txt \
   --name J1-001=GND --name J2-001=GND \
   --pair J1-001,J2-002,330,10,0.06 --json
+wirebench export example-edited.txt recalculated.txt --regenerate-labels
 ```
+
+Use `--regenerate-labels` to explicitly recalculate every step label after the requested edits. The low-voltage JSON output includes `stepLabel` and `generatedLabel` per pair, the count `differentLabels`, and a separate `labelChanges` list. `edited` counts only changes to measurement values.
 
 The pair fields are J1 pin, J2 pin, expected ohms or INF, percent, and seconds. Repeat the options as needed. Use `--name J1-001=` to clear a label. The sample values illustrate the syntax only. The check and export commands need no display. Errors go to standard error with exit status 1. The optional `wirebench skill install` command installs local agent instructions.
 

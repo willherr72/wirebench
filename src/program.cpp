@@ -68,7 +68,7 @@ QString Program::parse(QByteArray data) {
     // Pin labels occur in both quoted component arguments and CUSTOM_LABELS.
     // Reject disagreements rather than using the last occurrence.
     static const QRegularExpression instruction(
-        R"rx(^    CUSTOMCOMPONENT,   cmpCoilRes, """(J1-0(?:0[1-9]|1[0-9]|2[0-5]))(?: \(([^()"]+)\))?"", ""(J2-0(?:0[1-9]|1[0-9]|2[0-5]))(?: \(([^()"]+)\))?"", ""([^"]+)"", ([^,]+), ([^"]+)", LABEL, \1-\3$)rx");
+        R"rx(^    CUSTOMCOMPONENT,   cmpCoilRes, """(J1-0(?:0[1-9]|1[0-9]|2[0-5]))(?: \(([^()"]+)\))?"", ""(J2-0(?:0[1-9]|1[0-9]|2[0-5]))(?: \(([^()"]+)\))?"", ""([^"]+)"", ([^,]+), ([^"]+)", LABEL, (\1-\3|cmpCoilRes\(\.\.[0-9A-FHJKLMNPR-Z]{6}\.\.\))$)rx");
     const auto blockEnd = input.indexOf(footer, header.size());
     if (blockEnd <= header.size() || input[blockEnd - 1] != '\n') return tr("The program has no complete checks.");
     const auto lines = input.mid(header.size(), blockEnd - header.size() - 1).split('\n');
@@ -79,7 +79,8 @@ QString Program::parse(QByteArray data) {
         ++lineNumber;
         const auto match = instruction.match(line);
         if (!match.hasMatch()) return tr("Unsupported check on line %1.").arg(lineNumber);
-        Check c{match.captured(1), match.captured(3), match.captured(5), match.captured(6), match.captured(7)};
+        Check c{match.captured(1), match.captured(3), match.captured(5),
+                match.captured(6), match.captured(7), match.captured(8)};
         if (seen.contains(c.id())) return tr("Duplicate pair %1.").arg(c.id());
         seen.insert(c.id());
         for (int n : {1, 3}) {
@@ -130,16 +131,54 @@ QString Program::validate() const {
     return {};
 }
 
-QByteArray Program::bytes() const {
+void Program::generateLearnLabels() {
+    for (auto &c : checks)
+        if (c.fixedLabel == c.id()) c.fixedLabel.clear();
+}
+
+QString Program::arguments(const Check &c) const {
     auto point = [&](const QString &pin) {
         return labels.contains(pin) ? pin + " (" + labels.value(pin) + ")" : pin;
     };
+    return QStringLiteral("\"%1\", \"%2\", \"%3\", %4, %5")
+        .arg(point(c.from), point(c.to), c.expected, c.tolerance, c.settle);
+}
+
+// Empirical Easy-Wire display label for the ASCII cmpCoilRes argument format.
+// The initial state includes the fixed component prefix. The closing ')' and
+// decimal spelling matter. CSV escaping belongs only to the outer file.
+static QString coilLabel(const QString &args) {
+    constexpr quint32 feedback[] = {0x5fe57bc5, 0x3fcaf78a, 0x6dc7ad95, 0x5b8f5b2a,
+                                    0x254cf4d5, 0x58cbab2b, 0x31975656, 0x717cee2d};
+    constexpr char alphabet[] = "0123456789ABCDEFHJKLMNPRSTUVWXYZ";
+    quint32 state = 0x2dd18ca9;
+    for (const auto ch : args + ')') {
+        const quint32 mixed = state ^ ch.unicode();
+        state = (mixed >> 8) ^ 0x1328e3fb;
+        for (int bit = 0; bit < 8; ++bit)
+            if (mixed & (1u << bit)) state ^= feedback[bit];
+        if (qPopulationCount(mixed & 0x56000000u) % 2) state ^= 1u << 23;
+    }
+    QString code;
+    for (int shift = 0; shift < 30; shift += 5) code += alphabet[(state >> shift) & 31];
+    return "cmpCoilRes(.." + code + "..)";
+}
+
+QString Program::generatedLabel(const Check &c) const {
+    return coilLabel(arguments(c));
+}
+
+QString Program::stepLabel(const Check &c) const {
+    return c.fixedLabel.isEmpty() ? generatedLabel(c) : c.fixedLabel;
+}
+
+QByteArray Program::bytes() const {
     QString text = header;
     for (const auto &c : checks) {
-        text +=
-            QStringLiteral(
-                "    CUSTOMCOMPONENT,   cmpCoilRes, \"\"\"%1\"\", \"\"%2\"\", \"\"%3\"\", %4, %5\", LABEL, %6\n")
-                .arg(point(c.from), point(c.to), c.expected, c.tolerance, c.settle, c.id());
+        auto args = arguments(c);
+        const auto label = c.fixedLabel.isEmpty() ? coilLabel(args) : c.fixedLabel;
+        text += QStringLiteral("    CUSTOMCOMPONENT,   cmpCoilRes, \"%1\", LABEL, %2\n")
+                    .arg(args.replace('"', "\"\""), label);
     }
     text += footer;
     for (auto it = labels.cbegin(); it != labels.cend(); ++it)

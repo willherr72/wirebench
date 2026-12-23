@@ -187,6 +187,48 @@ private slots:
         }
     }
 
+    void preserveImportedStepLabels() {
+        const auto mixed = Program::example().replace("LABEL, J1-001-J2-001", "LABEL, cmpCoilRes(..ABC123..)");
+        for (const auto &data : {mixed, QByteArray(mixed).replace("\n", "\r\n")}) {
+            Program p;
+            QCOMPARE(p.parse(data), QString());
+            QCOMPARE(p.bytes(), data);
+        }
+        for (const auto &bad : {"J1-001-J2-002", "cmpCoilRes(..12345..)", "cmpCoilRes(..12I456..)",
+                                "cmpCoilRes(..ABC123..), EXTRA", "cmpCoilRes(ABC123)", ""}) {
+            Program p;
+            QVERIFY(!p.parse(QByteArray(mixed).replace("cmpCoilRes(..ABC123..)", bad)).isEmpty());
+        }
+    }
+
+    void learnLabelsFollowNamesAndExactValues() {
+        Backend b;
+        b.example();
+        QVERIFY(b.updateNames({{"J1-001", ""}}));
+        QVERIFY(b.updatePair(0, "5", "100", "0.03"));
+        QCOMPARE(b.current().bytes(), Program::example());
+        QVERIFY(b.updateNames({{"J1-001", "GND"}, {"J2-001", "GND"}}));
+        auto named = b.current().bytes();
+        QCOMPARE(named.count("LABEL, cmpCoilRes(.."), 169);
+        QVERIFY(named.contains("5\"\", 100, 0.03\", LABEL, cmpCoilRes(..63L2HA..)"));
+        QVERIFY(named.contains("INF\"\", 20, 0.06\", LABEL, cmpCoilRes(..WX22LA..)"));
+        QCOMPARE(b.view()["labelChanges"].toStringList().size(), 169);
+        QCOMPARE(b.view()["edited"].toInt(), 0);
+        QVERIFY(b.updatePair(0, "5", "100", ".03"));
+        QVERIFY(b.current().bytes().contains("5\"\", 100, .03\", LABEL, cmpCoilRes(..JMX8ZW..)"));
+        QVERIFY(b.updatePair(0, "330.5", "10", "0.12"));
+        QVERIFY(b.current().bytes().contains("LABEL, cmpCoilRes(..P1EX1B..)"));
+        b.undo();
+        b.undo();
+        QCOMPARE(b.current().bytes(), named);
+        b.undo();
+        QCOMPARE(b.current().bytes(), Program::example());
+        b.redo();
+        QCOMPARE(b.current().bytes(), named);
+        QVERIFY(b.updateNames({{"J2-001", ""}}));
+        QVERIFY(b.current().bytes().contains("LABEL, cmpCoilRes(..XXFB84..)"));
+    }
+
     void preserveStationScriptMetadata() {
         auto example = Program::example();
         const QByteArray source = "C:\\Example\\CoilCheck.cmp,  DEMO00,  0,";
@@ -388,7 +430,15 @@ private slots:
         QVERIFY(reload.updateNames({{"J1-001",""},{"J2-001",""}}));
         QVERIFY(reload.updatePair(1,"inf","20","0.06"));
         QVERIFY(!reload.save(path));
-        QCOMPARE(reload.current().bytes(),Program::example());
+        // Reopened codes belong to the imported file, even after edits.
+        auto restored = reload.current().bytes();
+        for (const auto &row : b.view()["pairs"].toList()) {
+            const auto pair = row.toMap();
+            const auto code = pair["stepLabel"].toByteArray();
+            QVERIFY(code.startsWith("cmpCoilRes(.."));
+            restored.replace(code, pair["from"].toByteArray() + "-" + pair["to"].toByteArray());
+        }
+        QCOMPARE(restored, Program::example());
         QVERIFY(reload.load(path));
         QCOMPARE(reload.current().bytes(),b.current().bytes());
     }
@@ -925,6 +975,28 @@ private slots:
         backend.example();
         QTRY_VERIFY(!hv->isVisible());
         QTRY_VERIFY(item(window->contentItem(),"expected"));
+        // Wait for the inspector to be laid out after switching from .wir.
+        QSignalSpy rendered(window, &QQuickWindow::frameSwapped);
+        window->update();
+        QVERIFY(rendered.wait());
+        auto *label = item(window->contentItem(), "stepLabel");
+        QVERIFY(label);
+        QCOMPARE(label->property("text").toString(), QString("J1-001-J2-001"));
+        click("regenerateLabel");
+        QTRY_COMPARE(label->property("text").toString(), QString("cmpCoilRes(..KZJY8V..)"));
+        QTRY_COMPARE(backend.current().bytes().count("LABEL, cmpCoilRes(.."), 1);
+        QVERIFY(backend.current().bytes().contains("LABEL, cmpCoilRes(..KZJY8V..)"));
+        QTest::keyClick(window,Qt::Key_S,Qt::ControlModifier);
+        QTRY_VERIFY(review->property("opened").toBool());
+        click("regenerateAllLabels");
+        QTRY_COMPARE(backend.current().bytes().count("LABEL, cmpCoilRes(.."), 169);
+        QTRY_COMPARE(item(window->contentItem(), "reviewChanges")->property("count").toInt(), 169);
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(!review->property("visible").toBool());
+        backend.undo();
+        QCOMPARE(backend.current().bytes().count("LABEL, cmpCoilRes(.."), 1);
+        backend.undo();
+        QVERIFY(!backend.dirty());
         auto *field=item(window->contentItem(),"expected");
         field->forceActiveFocus();
         QTest::keyClick(window,Qt::Key_A,Qt::ControlModifier);
@@ -956,6 +1028,8 @@ private slots:
         QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,applyNames->mapToScene(applyNames->boundingRect().center()).toPoint());
         QTRY_VERIFY(!pinPopup->property("visible").toBool());
         QCOMPARE(backend.current().labels.size(),26);
+        QCOMPARE(backend.current().bytes().count("LABEL, cmpCoilRes(.."), 169);
+        QCOMPARE(backend.view()["differentLabels"].toInt(), 0);
         QCOMPARE(backend.current().labels.value("J1-001").toLower(),QString("gnd-p"));
         QCOMPARE(backend.current().labels.value("J2-001"),QString("PIN01-S"));
         auto *discard=window->findChild<QObject *>("discard");

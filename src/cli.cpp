@@ -14,7 +14,9 @@ int cli(QStringList args) {
                           "wirebench export INPUT OUTPUT [--name PIN=SIGNAL] [--pair "
                           "J1-001,J2-001,OHMS|INF,PERCENT,SECONDS] [--json]\n"
                           "wirebench hipot INPUT [--output NEW.txt] [--dw-voltage V] [--dw-current uA] "
-                          "[--dw-dwell ms] [--ir-voltage V] [--ir-resistance MOhm] [--ir-time ms] [--json]\n"
+                          "[--dw-dwell ms] [--ir-voltage V] [--ir-resistance MOhm] [--ir-time ms] "
+                          "[--name PIN=SIGNAL] [--add-wire J1-PIN,J2-PIN] [--remove-wire J1-PIN,J2-PIN] "
+                          "[--replace-wire OLD_J1,OLD_J2,NEW_J1,NEW_J2] [--json]\n"
                           "wirebench ctl --help\n"
                           "wirebench skill install [--json]\n";
     auto fail = [&](const QString &s) {
@@ -48,18 +50,43 @@ int cli(QStringList args) {
             {"--dw-voltage", "dwVoltage"}, {"--dw-current", "dwCurrent"}, {"--dw-dwell", "dwDwell"},
             {"--ir-voltage", "irVoltage"}, {"--ir-resistance", "irResistance"}, {"--ir-time", "irTime"}};
         QString output;
-        QVariantMap edits;
+        HipotProgram::Edits edits;
+        auto wires = b.view()["wires"].toStringList();
         for (int i = 2; i < args.size(); i += 2) {
             if (i + 1 >= args.size() || args[i+1].isEmpty() || args[i+1].startsWith("--")) return fail(usage);
-            if (args[i] == "--output" && output.isEmpty()) {
-                output = args[i+1];
+            const auto option = args[i], value = args[i + 1];
+            if (option == "--output" && output.isEmpty()) {
+                output = value;
+            } else if (option == "--name" && value.count('=') == 1) {
+                const auto pin = value.section('=', 0, 0);
+                if (edits.names.contains(pin)) return fail("Repeated pin name.");
+                edits.names[pin] = value.section('=', 1);
+            } else if (option == "--add-wire" || option == "--remove-wire" || option == "--replace-wire") {
+                const bool replace = option == "--replace-wire";
+                if (value.count(',') != (replace ? 3 : 1)) return fail(usage);
+                const auto pair = value.section(',', 0, 1);
+                const auto index = wires.indexOf(pair);
+                if (option == "--add-wire") {
+                    if (index >= 0) return fail("Duplicate wire " + pair);
+                    wires.append(pair);
+                } else if (index < 0) {
+                    return fail("No WIRE instruction connects " + pair);
+                } else if (replace) {
+                    const auto replacement = value.section(',', 2);
+                    if (pair != replacement && wires.contains(replacement)) return fail("Duplicate wire " + replacement);
+                    wires[index] = replacement;
+                } else {
+                    wires.removeAt(index);
+                }
+                edits.wires = wires;
             } else {
-                const auto key = options.value(args[i]);
-                if (key.isEmpty() || edits.contains(key)) return fail(usage);
-                edits[key] = args[i+1];
+                const auto key = options.value(option);
+                if (key.isEmpty() || edits.settings.contains(key)) return fail(usage);
+                edits.settings[key] = value;
             }
         }
-        if (!edits.isEmpty() && !b.updateHipot(edits)) return fail(b.message());
+        const bool changed = !edits.settings.isEmpty() || !edits.names.isEmpty() || edits.wires.has_value();
+        if (changed && !b.editHipot(edits)) return fail(b.message());
         if (!output.isEmpty() && !b.save(output)) return fail(b.message());
         auto v = b.view();
         if (!output.isEmpty()) v["output"] = output;
@@ -73,11 +100,21 @@ int cli(QStringList args) {
                 << "Wait for button    " << (v["waitForButton"].toBool() ? "On" : "Off")
                 << "    Safety switch    " << (v["safetySwitch"].toBool() ? "On" : "Off") << '\n'
                 << "WIRE instructions    " << v["wireCount"].toInt() << "    Nets    " << v["nets"].toList().size() << '\n';
-            for (const auto &net : v["nets"].toList()) out << "  " << net.toStringList().join("   ") << '\n';
+            const auto labels = v["labels"].toMap();
+            for (const auto &net : v["nets"].toList()) {
+                for (const auto &pin : net.toStringList()) {
+                    out << "  " << pin;
+                    if (labels.contains(pin)) out << " (" << labels[pin].toString() << ")";
+                }
+                out << '\n';
+            }
+            for (const auto &pin : v["unusedLabels"].toStringList())
+                out << "Unconnected label    " << pin << " (" << labels[pin].toString() << ")\n";
+            for (const auto &change : v["netChanges"].toStringList()) out << change << '\n';
             for (const auto &change : v["changes"].toStringList()) out << change << '\n';
             if (v["readOnly"].toBool()) out << "Outside standard 4250 DC ranges. Read only.\n";
             else if (!output.isEmpty()) out << b.message() << '\n';
-            else if (!edits.isEmpty()) out << "Preview only. No file written.\n";
+            else if (changed) out << "Preview only. No file written.\n";
         }
         return 0;
     }

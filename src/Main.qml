@@ -41,7 +41,7 @@ ApplicationWindow {
     property bool forceQuit: false
     property bool quitting: false
     property bool pending: false
-    readonly property bool blocked: pins.visible || review.visible || discard.visible || help.visible
+    readonly property bool blocked: wireEditor.visible || pins.visible || review.visible || discard.visible || help.visible
 
     function reset() {
         expected.text = pair.expected || ""
@@ -74,6 +74,15 @@ ApplicationWindow {
             backend.clearMessage()
             canvas.forceActiveFocus()
         }
+    }
+    function pinId(side,index) { return "J"+side+"-"+String(index+1).padStart(3,"0") }
+    function pinOptions(side) {
+        let result = []
+        for (let i=0;i<25;++i) {
+            const pin = pinId(side,i)
+            result.push(labels[pin] ? pin+"    "+labels[pin] : pin)
+        }
+        return result
     }
     function showPins() {
         if (!apply()) return
@@ -128,7 +137,7 @@ ApplicationWindow {
     }
     onClosing: close => {
         if (forceQuit) return
-        if (pins.visible || review.visible || help.visible) {close.accepted=false; return}
+        if (wireEditor.visible || pins.visible || review.visible || help.visible) {close.accepted=false; return}
         if (backend.dirty || pending) {
             close.accepted=false
             quitting=true
@@ -138,7 +147,8 @@ ApplicationWindow {
 
     Shortcut { sequence: "Ctrl+O"; enabled: !win.blocked; onActivated: win.chooseFile() }
     Shortcut { sequence: "Ctrl+S"; enabled: win.editable && !win.blocked; onActivated: win.showReview() }
-    Shortcut { sequence: "Ctrl+L"; enabled: win.loaded && !win.blocked; onActivated: win.showPins() }
+    Shortcut { sequence: "Ctrl+E"; enabled: win.hipot && win.editable && !win.blocked; onActivated: wireEditor.start() }
+    Shortcut { sequence: "Ctrl+L"; enabled: win.editable && !win.blocked; onActivated: win.showPins() }
     Shortcut { sequence: "Ctrl+Z"; enabled: !win.blocked && !(win.hipot && win.pending && hvScroll.activeFocus) && !expected.activeFocus && !tolerance.activeFocus && !settle.activeFocus; onActivated: win.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: !win.blocked && !win.pending; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+Q"; enabled: !win.blocked; onActivated: win.close() }
@@ -332,7 +342,18 @@ ApplicationWindow {
                         Heading {text: qsTr("Wire nets"); Layout.fillWidth: true}
                         Tag {text: qsTr("WIRE instructions %1    /    Nets %2").arg(win.doc.wireCount || 0).arg(netList.count)}
                     }
-                    Hint {text: qsTr("Each row groups the pins joined by WIRE instructions.")}
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: win.editable
+                        ActionBtn {objectName: "editWires"; text: qsTr("Edit wires"); onClicked: wireEditor.start()}
+                        ActionBtn {text: qsTr("Pin names"); onClicked: win.showPins()}
+                        Item {Layout.fillWidth: true}
+                    }
+                    Hint {
+                        color: win.warning
+                        visible: (win.doc.unusedLabels || []).length > 0
+                        text: qsTr("Named pins without wires (%1)").arg((win.doc.unusedLabels || []).length)
+                    }
                     Rule {}
                     ListView {
                         id: netList
@@ -632,7 +653,234 @@ ApplicationWindow {
         }
     }
     // DIALOGS
-Panel {
+    Panel {
+        id: wireEditor
+        objectName: "wireEditor"
+        width: Math.min(win.width-42,1000)
+        height: Math.min(win.height-42,660)
+        padding: 20
+        property var draft: []
+        property var preview: ({})
+        property string stageError: ""
+        readonly property string pair: win.pinId(1,firstPin.currentIndex) + "," + win.pinId(2,secondPin.currentIndex)
+        readonly property bool picked: pair !== draft[steps.currentIndex]
+        readonly property bool duplicate: picked && draft.indexOf(pair) >= 0
+        readonly property var differences: [...(preview.netChanges || []), ...(preview.wireChanges || [])]
+        function select(i) {
+            if (i < 0 || i >= draft.length) return
+            const parts = draft[i].split(",")
+            firstPin.currentIndex = Number(parts[0].slice(-3))-1
+            secondPin.currentIndex = Number(parts[1].slice(-3))-1
+        }
+        function start() {
+            if (!win.apply()) return
+            backend.clearMessage()
+            draft = win.doc.wires.slice()
+            preview = {}
+            stageError = ""
+            steps.currentIndex = 0
+            select(0)
+            open()
+        }
+        function stage(action) {
+            const next = draft.slice()
+            let i = steps.currentIndex
+            if (action === "add") {
+                i = next.length
+                next.push(pair)
+            } else if (action === "remove") {
+                next.splice(i,1)
+                i = Math.min(i,next.length-1)
+            } else {
+                next[i] = pair
+            }
+            const result = backend.previewWires(next)
+            stageError = result.error || ""
+            if (stageError) return
+            draft = next
+            preview = result
+            steps.currentIndex = i
+            select(i)
+            steps.positionViewAtIndex(i,ListView.Contain)
+            wireChanges.positionViewAtBeginning()
+        }
+        onOpened: {steps.positionViewAtBeginning(); steps.forceActiveFocus()}
+        onClosed: backend.clearMessage()
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            RowLayout {
+                Layout.fillWidth: true
+                Heading {Layout.fillWidth: true; text: qsTr("Edit wires")}
+                Tag {text: qsTr("Wire limit %1").arg(win.doc.wireResistance || "")}
+            }
+            Hint {text: qsTr("Select a step to reroute it, or choose two pins and add a wire. Names stay with the physical pins.")}
+            Rule {}
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 18
+                ColumnLayout {
+                    Layout.preferredWidth: 1
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 9
+                    Tag {text: qsTr("WIRE instructions (%1)").arg(wireEditor.draft.length)}
+                    ListView {
+                        id: steps
+                        objectName: "wireSteps"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        model: wireEditor.draft
+                        clip: true
+                        keyNavigationEnabled: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {}
+                        onCurrentIndexChanged: wireEditor.select(currentIndex)
+                        delegate: Rectangle {
+                            id: step
+                            required property int index
+                            required property string modelData
+                            readonly property var pins: modelData.split(",")
+                            width: steps.width - 10
+                            height: Math.max(46,stepRow.implicitHeight+14)
+                            radius: Math.min(5,theme.radius)
+                            color: ListView.isCurrentItem ? Qt.alpha(win.blue,0.16)
+                                   : (index%2 ? win.color : "transparent")
+                            border.color: ListView.isCurrentItem ? win.blue : "transparent"
+                            RowLayout {
+                                id: stepRow
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.margins: 11
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 10
+                                Txt {text: step.index+1; font.family: "monospace"; color: win.muted; Layout.preferredWidth: 28}
+                                Repeater {
+                                    model: step.pins
+                                    delegate: ColumnLayout {
+                                        required property string modelData
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        spacing: 3
+                                        Txt {text: parent.modelData; font.family: "monospace"; Layout.fillWidth: true}
+                                        Txt {
+                                            text: win.labels[parent.modelData] || ""
+                                            visible: text.length > 0
+                                            color: win.teal
+                                            font.pixelSize: 12
+                                            wrapMode: Text.Wrap
+                                            elide: Text.ElideNone
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+                            }
+                            TapHandler {
+                                onTapped: {
+                                    steps.currentIndex = step.index
+                                    wireEditor.select(step.index)
+                                    steps.forceActiveFocus()
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {Layout.fillHeight: true; implicitWidth: 1; color: win.edge}
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 1
+                    spacing: 9
+                    Tag {text: qsTr("Endpoints for step %1").arg(steps.currentIndex+1)}
+                    ComboBox {
+                        id: firstPin
+                        objectName: "wireFrom"
+                        Accessible.name: "J1"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 46
+                        model: win.pinOptions(1)
+                    }
+                    ComboBox {
+                        id: secondPin
+                        objectName: "wireTo"
+                        Accessible.name: "J2"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 46
+                        model: win.pinOptions(2)
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ActionBtn {
+                            objectName: "replaceWire"
+                            text: qsTr("Replace")
+                            Layout.fillWidth: true
+                            enabled: wireEditor.picked && !wireEditor.duplicate
+                            onClicked: wireEditor.stage("replace")
+                        }
+                        ActionBtn {
+                            objectName: "addWire"
+                            text: qsTr("Add")
+                            Layout.fillWidth: true
+                            enabled: wireEditor.picked && !wireEditor.duplicate
+                            onClicked: wireEditor.stage("add")
+                        }
+                        ActionBtn {
+                            objectName: "removeWire"
+                            text: qsTr("Remove")
+                            Layout.fillWidth: true
+                            enabled: !wireEditor.picked && wireEditor.draft.length > 1
+                            onClicked: wireEditor.stage("remove")
+                        }
+                    }
+                    Hint {
+                        visible: wireEditor.picked || wireEditor.draft.length===1
+                        color: win.warning
+                        text: wireEditor.duplicate ? qsTr("These pins already have a WIRE instruction.")
+                              : wireEditor.picked ? qsTr("Choose Replace or Add to include this pair.")
+                              : qsTr("Keep at least one WIRE instruction.")
+                    }
+                    Rule {}
+                    Tag {text: qsTr("Changes to connections")}
+                    ListView {
+                        id: wireChanges
+                        objectName: "wireChanges"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: wireEditor.differences
+                        spacing: 8
+                        ScrollBar.vertical: ScrollBar {}
+                        delegate: Txt {
+                            required property string modelData
+                            width: wireChanges.width-14
+                            text: modelData
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                            elide: Text.ElideNone
+                        }
+                        Hint {width: parent.width; visible: !wireChanges.count; text: qsTr("No changes yet.")}
+                    }
+                }
+            }
+            Rule {}
+            Hint {visible: text!==""; text: wireEditor.stageError || backend.message; color: win.warning}
+            RowLayout {
+                Layout.fillWidth: true
+                Hint {color: win.warning; text: qsTr("Check the resulting nets against the wiring drawing.")}
+                ActionBtn {text: qsTr("Cancel"); onClicked: wireEditor.close()}
+                ActionBtn {
+                    objectName: "applyWires"
+                    text: qsTr("Apply wires")
+                    primary: true
+                    enabled: !wireEditor.picked && wireEditor.differences.length>0
+                    onClicked: if (backend.updateWires(wireEditor.draft)) wireEditor.close()
+                }
+            }
+        }
+    }
+    Panel {
         id: pins
         objectName: "pins"
         width: Math.min(win.width-48,740)
@@ -648,7 +896,7 @@ Panel {
         function fill() {
             for (let i=0;i<fields.count;i++) {
                 let slot=pins.slotAt(i)
-                if (!slot.value.trim() && slot.pin) slot.value="PIN"+slot.pin.slice(-2)+(i%2===0 ? "-P" : "-S")
+                if (!slot.value.trim() && slot.pin && (!win.hipot || slot.wired)) slot.value="PIN"+slot.pin.slice(-2)+(i%2===0 ? "-P" : "-S")
             }
         }
         function save() {
@@ -662,7 +910,8 @@ Panel {
         function cancel() {backend.clearMessage(); pins.close()}
         Shortcut {sequence: "Escape"; enabled: pins.opened; onActivated: pins.cancel()}
         onOpened: {
-            const i=win.rows.indexOf(win.pair.from)*2
+            namesView.contentY=0
+            const i=win.hipot ? 0 : win.rows.indexOf(win.pair.from)*2
             if (i>=0) pins.slotAt(i).focusField()
         }
         ColumnLayout {
@@ -670,6 +919,10 @@ Panel {
             spacing: 12
             Heading {text: qsTr("Pin names")}
             Hint {text: qsTr("Enter the signal on each side. Wirebench adds -P to J1 and -S to J2 for the report. Blank fields keep the bare pin.")}
+            Hint {
+                visible: win.hipot
+                text: qsTr("Only highlighted pins have wires. Fill blanks leaves unconnected pins alone.")
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Tag {Layout.preferredWidth: 1; Layout.fillWidth: true; text: qsTr("J1   /   ROWS")}
@@ -692,18 +945,20 @@ Panel {
                     columnSpacing: 24
                     Repeater {
                         id: fields
-                        model: Math.max(win.rows.length,win.cols.length)*2
+                        model: win.hipot ? 50 : Math.max(win.rows.length,win.cols.length)*2
                         delegate: RowLayout {
                             id: slot
                             required property int index
                             width: (namesGrid.width-24)/2
                             height: 34
-                            readonly property string pin: (index%2===0 ? win.rows[Math.floor(index/2)] : win.cols[Math.floor(index/2)]) || ""
+                            readonly property string pin: win.hipot ? win.pinId(index%2+1,Math.floor(index/2))
+                                : ((index%2===0 ? win.rows[Math.floor(index/2)] : win.cols[Math.floor(index/2)]) || "")
+                            readonly property bool wired: (win.doc.wiredPins || []).indexOf(pin) >= 0
                             property alias value: edit.text
                             opacity: pin ? 1 : 0
                             enabled: pin!==""
                             function focusField() {edit.forceActiveFocus()}
-                            Txt {text: slot.pin; font.family: "monospace"; Layout.preferredWidth: 66; color: (slot.pin===win.pair.from || slot.pin===win.pair.to) ? win.teal : win.muted}
+                            Txt {text: slot.pin; font.family: "monospace"; Layout.preferredWidth: 66; color: (win.hipot ? slot.wired : slot.pin===win.pair.from || slot.pin===win.pair.to) ? win.teal : win.muted}
                             Field {
                                 id: edit
                                 objectName: "pin-"+slot.pin
@@ -735,6 +990,10 @@ Panel {
     Panel {
         id: review
         objectName: "review"
+        readonly property var notices: [...(win.doc.netChanges || []),
+            ...(win.doc.unusedLabels || []).map(pin => qsTr("Unconnected    %1 (%2)").arg(pin).arg(win.labels[pin] || ""))]
+        readonly property var lines: [...notices, ...(win.doc.changes || [])]
+        onOpened: changes.positionViewAtBeginning()
         width: Math.min(win.width-64,760)
         height: Math.min(win.height-64,525)
         ColumnLayout {
@@ -749,14 +1008,17 @@ Panel {
             Rule {}
             ListView {
                 id: changes
+                objectName: "reviewChanges"
                 clip: true
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                model: win.doc.changes || []
+                model: review.lines
                 spacing: 6
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Txt {
                     required property string modelData
+                    required property int index
+                    color: index < review.notices.length ? win.warning : win.fg
                     width: changes.width-15
                     text: modelData
                     wrapMode: Text.Wrap
@@ -777,7 +1039,7 @@ Panel {
                 color: win.warning
                 text: qsTr("Wait for button %1    /    Safety switch %2").arg(win.doc.waitForButton ? qsTr("On") : qsTr("Off"))
                       .arg(win.doc.safetySwitch ? qsTr("On") : qsTr("Off")) + "\n"
-                      + qsTr("WIRE instructions and start settings are unchanged. Confirm the limits, fixture and safety interlock before use.")
+                      + qsTr("Start settings are unchanged. Check the nets, limits, fixture and safety interlock before use.")
             }
             Hint {text: qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release.")}
             RowLayout {
@@ -815,6 +1077,7 @@ Panel {
             Heading {text: qsTr("Keyboard shortcuts")}
             Repeater {
                 model: [["Ctrl + O",qsTr("Open program")],["Ctrl + L",qsTr("Pin names")],
+                    ["Ctrl + E",qsTr("Edit wires")],
                     ["← ↑ ↓ →",qsTr("Move between checks")],["Enter",qsTr("Edit or apply a check")],
                     ["Esc",qsTr("Cancel field edits or close a dialog")],
                     ["Ctrl + Z",qsTr("Undo")],["Ctrl + Shift + Z",qsTr("Redo")],

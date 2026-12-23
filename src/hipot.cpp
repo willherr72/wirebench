@@ -130,7 +130,7 @@ QVariantMap inspectHipot(QByteArray bytes) {
     static const QRegularExpression wire(
         R"(^    WIRE, +(J1-0(?:0[1-9]|1[0-9]|2[0-5])), +(J2-0(?:0[1-9]|1[0-9]|2[0-5])), +([^,]+)\z)");
     QMap<QString, QSet<QString>> adjacent;
-    int count = 0;
+    QStringList wires;
     for (const auto &line : parts[0].chopped(1).split('\n')) {
         const auto match = wire.match(line);
         const auto a = match.captured(1), b = match.captured(2);
@@ -139,7 +139,7 @@ QVariantMap inspectHipot(QByteArray bytes) {
             return {};
         adjacent[a].insert(b);
         adjacent[b].insert(a);
-        ++count;
+        wires << a + "," + b;
     }
     QVariantMap labels;
     const auto labelBlock = tail[1].chopped(4);
@@ -153,6 +153,11 @@ QVariantMap inspectHipot(QByteArray bytes) {
             labels[m.captured(1)] = m.captured(2);
         }
     }
+
+    const QStringList wiredPins = adjacent.keys();
+    QStringList unusedLabels;
+    for (const auto &pin : labels.keys())
+        if (!adjacent.contains(pin)) unusedLabels << pin;
 
     // A bus may have many WIRE instructions. Show each connected group once.
     QVariantList nets;
@@ -189,7 +194,10 @@ QVariantMap inspectHipot(QByteArray bytes) {
             {"safetySwitch", settings["SIGNATURE_HIPOT_SAFETY_SWITCH"] == "On"},
             {"wireResistance", settings["WIRERES"]},
             {"shortsResistance", settings["SHORTSRES"]},
-            {"wireCount", count},
+            {"wireCount", wires.size()},
+            {"wires", wires},
+            {"wiredPins", wiredPins},
+            {"unusedLabels", unusedLabels},
             {"nets", nets},
             {"labels", labels}};
 }
@@ -203,14 +211,58 @@ bool HipotProgram::parse(const QByteArray &bytes) {
     return true;
 }
 
-QString HipotProgram::edit(const HipotProgram &original, const QVariantMap &values) {
+QString HipotProgram::edit(const HipotProgram &original, const Edits &edits) {
     if (original.readOnly() || readOnly())
         return tr("This profile is outside the standard 4250 DC ranges and is read only.");
     const auto baseline = original.info["settings"].toMap();
     auto settings = info["settings"].toMap();
-    for (auto it = values.begin(); it != values.end(); ++it) {
+    for (auto it = edits.settings.cbegin(); it != edits.settings.cend(); ++it) {
         if (!settings.contains(it.key())) return tr("Unknown HiPot setting %1.").arg(it.key());
         settings[it.key()] = it.value().toString();
+    }
+
+    const auto wires = edits.wires.value_or(info["wires"].toStringList());
+    if (wires.isEmpty()) return tr("Keep at least one WIRE instruction.");
+    static const QRegularExpression pinId(R"(^J[12]-0(?:0[1-9]|1[0-9]|2[0-5])\z)");
+    QSet<QString> seen;
+    for (const auto &wire : wires) {
+        const auto pins = wire.split(',');
+        if (pins.size() != 2 || !pins[0].startsWith("J1-") || !pins[1].startsWith("J2-") ||
+            !pinId.match(pins[0]).hasMatch() || !pinId.match(pins[1]).hasMatch())
+            return tr("Select a J1 pin and a J2 pin from 001 to 025.");
+        if (seen.contains(wire)) return tr("A WIRE instruction already connects %1.").arg(wire);
+        seen.insert(wire);
+    }
+
+    auto labels = info["labels"].toMap();
+    static const QRegularExpression signal(R"(^[A-Za-z0-9_+./#-][A-Za-z0-9_+./# -]*-[PS]\z)");
+    for (auto it = edits.names.cbegin(); it != edits.names.cend(); ++it) {
+        const auto pin = it.key();
+        if (!pinId.match(pin).hasMatch()) return tr("Unknown pin %1.").arg(pin);
+        const auto raw = it.value().toString();
+        if (raw == labels.value(pin).toString()) continue;
+        auto name = raw.trimmed();
+        const auto suffix = pin.startsWith("J1-") ? "-P" : "-S";
+        if (raw.contains('\r') || raw.contains('\n')) return tr("Use a single line for %1.").arg(pin);
+        if (name.isEmpty()) {
+            labels.remove(pin);
+            continue;
+        }
+        if (name.endsWith("-P", Qt::CaseInsensitive) || name.endsWith("-S", Qt::CaseInsensitive))
+            name = name.chopped(2) + name.right(2).toUpper();
+        else
+            name += suffix;
+        if (!name.endsWith(suffix) || !signal.match(name).hasMatch())
+            return tr("Check %1. Use a signal name such as GND%2.").arg(pin, suffix);
+        labels[pin] = name;
+    }
+    if (labels != info["labels"].toMap()) {
+        QSet<QString> used;
+        for (const auto &value : labels) {
+            const auto name = value.toString().trimmed().toUpper().replace("THROUGH", "THRU");
+            if (used.contains(name)) return tr("Duplicate report name %1.").arg(name);
+            used.insert(name);
+        }
     }
 
     // Start from the original each time. Restoring a setting also restores its
@@ -241,9 +293,53 @@ QString HipotProgram::edit(const HipotProgram &original, const QVariantMap &valu
         cell.replace(cell.indexOf(old), old.size(), replacement);
     }
     lines[index] = profile.join(',');
+    // Replace the later section first to keep the earlier line offsets valid.
+    // Preserve existing label order and spelling, including legacy unsuffixed names.
+    const auto originalLabels = original.info["labels"].toMap();
+    if (labels != originalLabels) {
+        const auto begin = lines.indexOf("CUSTOM_LABELS") + 2;
+        const auto stop = lines.indexOf("END", begin);
+        QMap<QString, QString> rawLines;
+        QStringList order;
+        for (auto i = begin; i < stop; ++i) {
+            const auto pin = lines[i].section(',', 0, 0).trimmed();
+            if (labels.contains(pin)) {
+                order << pin;
+                rawLines[pin] = lines[i];
+            }
+        }
+        for (const auto &pin : labels.keys()) {
+            if (rawLines.contains(pin)) continue;
+            int at = 0;
+            while (at < order.size() && order[at] < pin) ++at;
+            order.insert(at, pin);
+        }
+        QStringList block;
+        for (const auto &pin : order)
+            block << (labels[pin] == originalLabels.value(pin) ? rawLines[pin]
+                        : "     " + pin + ", " + labels[pin].toString());
+        lines = lines.mid(0, begin) + block + lines.mid(stop);
+    }
+
+    const auto originalWires = original.info["wires"].toStringList();
+    if (wires != originalWires) {
+        const int begin = end + 2;
+        QMap<QString, QString> rawLines;
+        for (int i = 0; i < originalWires.size(); ++i) rawLines[originalWires[i]] = lines[begin + i];
+        QStringList block;
+        for (const auto &wire : wires) {
+            const auto pins = wire.split(',');
+            block << rawLines.value(wire, "    WIRE,   " + pins[0] + ",  " + pins[1] + ", " +
+                                          original.info["wireResistance"].toString());
+        }
+        lines = lines.mid(0, begin) + block + lines.mid(begin + originalWires.size());
+    }
+
+    const auto draft = lines.join(crlf ? "\r\n" : "\n").toLatin1();
+    if (draft.size() > 1024 * 1024) return tr("The edited file exceeds 1 MiB.");
     HipotProgram checked;
-    if (!checked.parse(lines.join(crlf ? "\r\n" : "\n").toLatin1()) || checked.readOnly() ||
-        checked.info["settings"].toMap() != settings)
+    if (!checked.parse(draft) || checked.readOnly() || checked.info["settings"].toMap() != settings ||
+        checked.info["wires"].toStringList() != wires || checked.info["labels"].toMap() != labels)
         return tr("The edited HiPot profile did not pass verification.");
     *this = checked;
     return {};
@@ -256,5 +352,41 @@ QStringList HipotProgram::changesFrom(const HipotProgram &original) const {
         const auto after = info[p.key].toString();
         if (before != after) changes << p.header + "     " + before + "   →   " + after;
     }
+    const auto oldWires = original.info["wires"].toStringList(), wires = info["wires"].toStringList();
+    QStringList retained, previous;
+    for (int i = 0; i < oldWires.size(); ++i) {
+        if (wires.contains(oldWires[i])) previous << oldWires[i];
+        else changes << tr("Remove WIRE %1    %2").arg(i + 1).arg(oldWires[i]);
+    }
+    for (int i = 0; i < wires.size(); ++i) {
+        if (oldWires.contains(wires[i])) retained << wires[i];
+        else changes << tr("Add WIRE %1    %2").arg(i + 1).arg(wires[i]);
+    }
+    if (retained != previous) changes << tr("WIRE instruction order changed.");
+    const auto before = original.info["labels"].toMap(), after = info["labels"].toMap();
+    QStringList pins = before.keys() + after.keys();
+    pins.removeDuplicates();
+    pins.sort();
+    for (const auto &pin : pins) {
+        if (before.value(pin) != after.value(pin))
+            changes << pin + "     " + before.value(pin, "—").toString() + "   →   " + after.value(pin, "—").toString();
+    }
+    return changes;
+}
+
+QStringList HipotProgram::netChangesFrom(const HipotProgram &original) const {
+    const auto before = original.info["nets"].toList(), after = info["nets"].toList();
+    QStringList changes;
+    QStringList disconnected;
+    const auto now = info["wiredPins"].toStringList();
+    for (const auto &pin : original.info["wiredPins"].toStringList())
+        if (!now.contains(pin)) disconnected << pin;
+    if (!disconnected.isEmpty()) changes << tr("Disconnected    %1").arg(disconnected.join(", "));
+    for (const auto &net : before)
+        if (!after.contains(net)) changes << tr("Previous net    %1").arg(net.toStringList().join(", "));
+    for (const auto &net : after)
+        if (!before.contains(net)) changes << tr("New net    %1").arg(net.toStringList().join(", "));
+    if (changes.isEmpty() && info["wires"] != original.info["wires"])
+        changes << tr("Wire steps changed. The connected groups are unchanged.");
     return changes;
 }

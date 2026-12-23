@@ -223,7 +223,7 @@ private slots:
             QVERIFY(info["waitForButton"].toBool());
             QVERIFY(info["safetySwitch"].toBool());
             QVERIFY(!b.updatePair(0,"5","20","0.01"));
-            QVERIFY(!b.updateNames({{"J1-001","PIN"}}));
+            QVERIFY(!b.updateNames({{"J1-001","POWER"}}));
             QVERIFY(!b.updateHipot({{"waitForButton",false}}));
             QVERIFY(!b.updateHipot({{"safetySwitch",false}}));
             QVERIFY(!b.updateHipot({{"dwCurrent","200"},{"irVoltage","10"}}));
@@ -246,6 +246,64 @@ private slots:
         b.example();
         QVERIFY(!b.view().contains("readOnly"));
         QCOMPARE(b.current().checks.size(),169);
+    }
+
+    void editHipotWiresAndNames() {
+        Backend b;
+        b.hipotExample();
+        const auto original = b.view();
+        auto wires = original["wires"].toStringList();
+        QCOMPARE(wires.size(),3);
+        QVERIFY(!b.updateWires({}));
+        QVERIFY(!b.updateWires({"J1-003,J2-003\nEND"}));
+        QVERIFY(!b.updateWires({"J1-003,J2-003","J1-003,J2-003"}));
+        QVERIFY(!b.updateNames({{"J2-001","GND-P"}}));
+        QVERIFY(!b.updateNames({{"J1-007","HIDDEN\n"}}));
+        QVERIFY(!b.updateNames({{"J1-001","GND"},{"J1-004","gnd"}}));
+        QVERIFY(b.previewWires({}).contains("error"));
+        QVERIFY(!b.dirty() && !b.canUndo());
+        wires[1] = "J1-025,J2-001";
+        const auto preview = b.previewWires(wires);
+        QVERIFY(!preview.contains("error"));
+        QVERIFY(!preview["netChanges"].toStringList().isEmpty());
+        QCOMPARE(original, b.view());
+        QVERIFY(b.updateWires(wires));
+        QCOMPARE(b.view()["nets"].toList().size(),1);
+        QCOMPARE(b.view()["unusedLabels"].toStringList(),QStringList{"J1-002"});
+        QCOMPARE(b.view()["netChanges"],preview["netChanges"]);
+        QCOMPARE(b.view()["changes"],preview["wireChanges"]);
+        QVERIFY(b.updateNames({{"J1-001","GND"},{"J2-001","GND"},{"J1-002",""}}));
+        QCOMPARE(b.view()["labels"].toMap()["J1-001"].toString(),QString("GND-P"));
+        QVERIFY(b.view()["unusedLabels"].toStringList().isEmpty());
+        QVERIFY(b.updateHipot({{"irTime","12"}}));
+        QCOMPARE(b.view()["wires"].toStringList(),wires);
+        QCOMPARE(b.view()["labels"].toMap()["J2-001"].toString(),QString("GND-S"));
+        QTemporaryDir dir;
+        const auto path = dir.filePath("connections.txt");
+        QVERIFY(b.save(path));
+        Backend copy;
+        QVERIFY(copy.load(path,Backend::Mode::Auto));
+        for (const auto *key : {"wires","nets","labels","settings","waitForButton","safetySwitch"})
+            QCOMPARE(b.view()[key],copy.view()[key]);
+        b.undo();
+        QCOMPARE(b.view()["irTime"],original["irTime"]);
+        b.undo();
+        QCOMPARE(b.view()["labels"],original["labels"]);
+        b.undo();
+        QCOMPARE(b.view(),original);
+        for (int i=0; i<3; ++i) b.redo();
+        QVERIFY(!b.dirty());
+        QVERIFY(b.updateNames({{"J1-001",""},{"J2-001",""},{"J1-002","POWER"}}));
+        QVERIFY(b.updateWires(original["wires"].toStringList()));
+        QVERIFY(b.updateHipot({{"irTime","2"}}));
+        QCOMPARE(b.view(),original);
+        QVERIFY(b.dirty()); // The last saved copy contains the replacement wire.
+        QSignalSpy discard(&b, &Backend::discardRequested);
+        b.example();
+        QCOMPARE(discard.count(),1);
+        b.confirmOpen();
+        QVERIFY(!b.updateWires(wires));
+        QVERIFY(b.previewWires(wires).contains("error"));
     }
 
     void editHipotAndReopen() {
@@ -680,6 +738,70 @@ private slots:
         QTest::keyClick(window,Qt::Key_Z,Qt::ControlModifier);
         QTRY_VERIFY(!backend.dirty());
         QTRY_COMPARE(voltage->property("text").toString(),QString("200"));
+        auto *wirePopup = window->findChild<QObject *>("wireEditor");
+        QVERIFY(wirePopup);
+        auto click = [&](const QString &name) {
+            auto *button = item(window->contentItem(),name);
+            QVERIFY(button && button->isVisible() && button->isEnabled());
+            QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,
+                              button->mapToScene(button->boundingRect().center()).toPoint());
+        };
+        const auto before = backend.view();
+        QTest::keyClick(window,Qt::Key_E,Qt::ControlModifier);
+        QTRY_VERIFY(wirePopup->property("opened").toBool());
+        auto *to = item(window->contentItem(),"wireTo");
+        QVERIFY(to);
+        QCOMPARE(to->property("currentIndex").toInt(),0);
+        to->setProperty("currentIndex",24);
+        click("addWire");
+        auto *steps = item(window->contentItem(),"wireSteps");
+        QVERIFY(steps);
+        QTRY_COMPARE(steps->property("count").toInt(),4);
+        auto *preview = item(window->contentItem(),"wireChanges");
+        QVERIFY(preview);
+        QTRY_COMPARE(preview->property("count").toInt(),4); // 2 old nets, the merged net and the added wire
+        QCOMPARE(backend.view(),before);
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(!wirePopup->property("visible").toBool());
+        QCOMPARE(backend.view(),before);
+        click("editWires");
+        QTRY_VERIFY(wirePopup->property("opened").toBool());
+        QTRY_COMPARE(steps->property("count").toInt(),3);
+        to->setProperty("currentIndex",24);
+        click("replaceWire");
+        click("applyWires");
+        QTRY_VERIFY(!wirePopup->property("visible").toBool());
+        QCOMPARE(backend.view()["wires"].toStringList()[0],QString("J1-001,J2-025"));
+        QCOMPARE(backend.view()["netChanges"].toStringList().size(),4);
+        QTest::keyClick(window,Qt::Key_S,Qt::ControlModifier);
+        QTRY_VERIFY(review->property("opened").toBool());
+        auto *details = item(window->contentItem(),"reviewChanges");
+        QVERIFY(details);
+        QTRY_COMPARE(details->property("count").toInt(),6); // 4 net changes plus the old and new steps
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(!review->property("visible").toBool());
+        QTest::keyClick(window,Qt::Key_L,Qt::ControlModifier);
+        auto *names = window->findChild<QObject *>("pins");
+        QTRY_VERIFY(names->property("opened").toBool());
+        auto *pin = item(window->contentItem(),"pin-J1-001");
+        QVERIFY(pin);
+        pin->setProperty("text","RETURN");
+        QVERIFY(QMetaObject::invokeMethod(names,"fill"));
+        click("applyNames");
+        QTRY_VERIFY(!names->property("visible").toBool());
+        QCOMPARE(backend.view()["labels"].toMap()["J1-001"].toString(),QString("RETURN-P"));
+        QCOMPARE(backend.view()["labels"].toMap().size(),5);
+        QTest::keyClick(window,Qt::Key_Z,Qt::ControlModifier);
+        QTest::keyClick(window,Qt::Key_Z,Qt::ControlModifier);
+        QTRY_COMPARE(backend.view(),before);
+        click("editWires");
+        QTRY_VERIFY(wirePopup->property("opened").toBool());
+        click("removeWire");
+        click("applyWires");
+        QTRY_VERIFY(!wirePopup->property("visible").toBool());
+        QCOMPARE(backend.view()["wireCount"].toInt(),2);
+        backend.undo();
+        QCOMPARE(backend.view(),before);
         backend.example();
         QTRY_VERIFY(!hv->isVisible());
         QTRY_VERIFY(item(window->contentItem(),"expected"));

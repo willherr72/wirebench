@@ -28,6 +28,9 @@ class Backend : public QObject {
     Q_INVOKABLE void hipotExample();
     Q_INVOKABLE void exportCopy();
     Q_INVOKABLE bool updateHipot(const QVariantMap &settings);
+    Q_INVOKABLE bool updateWires(const QStringList &wires);
+    Q_INVOKABLE QVariantMap previewWires(const QStringList &wires) const;
+    bool editHipot(const HipotProgram::Edits &edits);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool updateNames(const QVariantMap &names);

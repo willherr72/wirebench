@@ -118,9 +118,23 @@ bool Backend::apply(const Program &next) {
     return record(next);
 }
 bool Backend::updateHipot(const QVariantMap &settings) {
+    return editHipot({settings, {}, std::nullopt});
+}
+bool Backend::updateWires(const QStringList &wires) {
+    return editHipot({{}, {}, wires});
+}
+QVariantMap Backend::previewWires(const QStringList &wires) const {
+    if (!isHipot()) return {{"error", tr("Open a wire-only 4250 DC HiPot file first.")}};
+    const auto &base = std::get<HipotProgram>(history.at(pos));
+    auto candidate = base;
+    const auto error = candidate.edit(base, {{}, {}, wires});
+    if (!error.isEmpty()) return {{"error", error}};
+    return {{"netChanges", candidate.netChangesFrom(base)}, {"wireChanges", candidate.changesFrom(base)}};
+}
+bool Backend::editHipot(const HipotProgram::Edits &edits) {
     if (!isHipot()) return report(tr("Open a wire-only 4250 DC HiPot file first."));
     auto next = std::get<HipotProgram>(history.at(pos));
-    const auto error = next.edit(std::get<HipotProgram>(history.first()), settings);
+    const auto error = next.edit(std::get<HipotProgram>(history.first()), edits);
     if (!error.isEmpty()) return report(error);
     return record(next);
 }
@@ -134,7 +148,8 @@ bool Backend::record(const Document &next) {
     return true;
 }
 bool Backend::updateNames(const QVariantMap &names) {
-    if (history.isEmpty() || isHipot()) return false;
+    if (history.isEmpty()) return false;
+    if (isHipot()) return editHipot({{}, names, std::nullopt});
     Program next = current();
     for (auto it = names.cbegin(); it != names.cend(); ++it) {
         const auto pin = it.key();
@@ -180,7 +195,9 @@ QVariantMap Backend::view() const {
         const auto &p = std::get<HipotProgram>(history.at(pos));
         auto info = p.view();
         info["file"] = QFileInfo(source).fileName();
-        info["changes"] = p.changesFrom(std::get<HipotProgram>(history.first()));
+        const auto &base = std::get<HipotProgram>(history.first());
+        info["changes"] = p.changesFrom(base);
+        info["netChanges"] = p.netChangesFrom(base);
         return info;
     }
     const auto &p = current(), &base = std::get<Program>(history.first());

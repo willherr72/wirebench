@@ -1,6 +1,6 @@
 # Wirebench for Cirris 4200 and 4250 cable testers
 
-Wirebench is a native Linux editor for Cirris cable test programs. Edit low-voltage Learn exports for the Cirris 4200 and 4250, or adjust DC HiPot settings in a wire-only Cirris 4250 program. The Qt desktop app runs offline on Omarchy without a Windows installation, Wine, a virtual machine or a connected tester.
+Wirebench is a native Linux editor for Cirris cable test programs. Edit low-voltage Learn exports for the Cirris 4200 and 4250, or edit wire connections, pin names and DC HiPot settings in a wire-only Cirris 4250 program. The Qt desktop app runs offline on Omarchy without a Windows installation, Wine, a virtual machine or a connected tester.
 
 ![Wirebench showing a synthetic resistance matrix](example.png)
 
@@ -9,7 +9,7 @@ Wirebench is a native Linux editor for Cirris cable test programs. Edit low-volt
 | Program | What Wirebench can do |
 | --- | --- |
 | J1/J2 HD-25 Learn text with `cmpCoilRes` steps | Edit pin names and per-pair values, review changes and export a copy |
-| 4250 DC HiPot text with `WIRE` steps and one matching Standard Settings profile | Review nets, edit six test settings and export a separate draft |
+| 4250 DC HiPot text with `WIRE` steps and one matching Standard Settings profile | Edit wire connections, name pins, review net changes, adjust six test settings and export a separate draft |
 | Other templates, including mixed components, AC HiPot and standalone `.wir` files | Unsupported in the editor |
 
 Wirebench is an independent project unaffiliated with Cirris. Hardware functions are experimental and have only been tested with simulations. See [tester control and compatibility](HARDWARE.md) before opening a port.
@@ -52,9 +52,11 @@ Choose **Try HiPot example** to practice on [synthetic data](tests/hipot-example
 
 ![Wirebench displaying the synthetic Cirris 4250 DC HiPot example](hipot.png)
 
-1. Review the connected pins and the wait-for-button and safety-switch values recorded in the file.
-2. Enter values in the units shown next to the fields. For example, an imported 1.00 kV appears as 1000 V. **Apply** records all six fields together as one undoable edit. **Reset** discards pending input.
-3. Select **Review & export** or press Ctrl+S. Check the old and new values and use **Export copy** to write a new text file. Wirebench updates the header and Standard Settings together and rechecks the result. The input file stays intact.
+1. Choose **Edit wires** (Ctrl+E) to see individual WIRE instructions in test order. Select a step and change its J1 or J2 endpoint, then choose **Replace** to keep its position. **Add** appends a new step. **Remove** deletes the selected step. Each pair must be unique and at least one step must remain.
+2. Review the previous and resulting nets, including any pins that become disconnected. **Apply wires** saves the group of edits as a single undoable change in memory. **Cancel** discards the group. A WIRE instruction joins two pins. A net includes all pins connected through those steps, so changing one step can join or split entire groups.
+3. Choose **Pin names** (Ctrl+L) to edit labels for J1 and J2 pins 001–025. Names belong to the physical pins and stay in place when connections change. A blank field clears a name. The editor adds `-P` for J1 and `-S` for J2. **Fill blanks with PIN numbers** fills only connected pins. Review any labels left on disconnected pins.
+4. Enter values in the units shown next to the fields. For example, an imported 1.00 kV appears as 1000 V. **Apply** records all six fields together as one undoable edit. **Reset** discards pending input.
+5. Select **Review & export** or press Ctrl+S. Check the wiring against the drawing, the pin labels, and the old and new settings and use **Export copy** to write a new text file. Wirebench updates the header and Standard Settings together and rechecks the result. The input file stays intact.
 
 The editor uses the standard DC ranges from the [Cirris 4200 Series User Manual](https://cirris.com/download/4200-series-user-manual/), sections 10.3.1 and 10.3.2. They describe the instrument's capabilities. Actual assembly limits, available hardware options and station acceptance need independent verification.
 
@@ -73,9 +75,15 @@ The command line previews changes by default. Add `--output` to save a local cop
 wirebench hipot tests/hipot-example.txt --json
 wirebench hipot tests/hipot-example.txt --ir-time 12
 wirebench hipot tests/hipot-example.txt --ir-time 12 --output example-draft.txt
+wirebench hipot tests/hipot-example.txt \
+  --replace-wire J1-002,J2-001,J1-002,J2-002 \
+  --add-wire J1-003,J2-003 --remove-wire J1-025,J2-025 \
+  --name J1-001=GND --name J2-001=GND --output wiring-draft.txt
 ```
 
-Wirebench preserves the WIRE instructions, labels, wire and shorts limits, start behavior and safety-switch flags. It keeps recognized profiles outside the standard ranges read-only and rejects inconsistent settings. It cannot turn a coil matrix into a HiPot wirelist, upload a program, start HiPot or verify physical protections. See [high voltage](HARDWARE.md#high-voltage) before using an exported draft.
+Repeat the wire options in the desired order. `--replace-wire` takes the original J1,J2 pair followed by its replacement J1,J2 pair. Use `--name J1-002=` to clear a name. Check `wires`, `nets`, `netChanges`, `labels` and `unusedLabels` in the JSON preview before exporting.
+
+Wirebench preserves the wire and shorts limits, start behavior and safety-switch flags. New WIRE instructions use the program's existing wire limit. It keeps recognized profiles outside the standard ranges read-only and rejects inconsistent settings. It cannot turn a coil matrix into a HiPot wirelist, upload a program, start HiPot or verify physical protections. See [high voltage](HARDWARE.md#high-voltage) before using an exported draft.
 
 ## Standalone testers
 
@@ -91,6 +99,7 @@ The [standalone Lua receiver](HARDWARE.md#individual-cmpcoilres-readings) pairs 
 | --- | --- |
 | Ctrl+O | Open a file |
 | Ctrl+L | Name pins |
+| Ctrl+E | Edit HiPot wire connections |
 | Arrows | Move between checks with the grid focused |
 | Enter | Edit or apply a check |
 | Esc | Cancel field edits or close a dialog |

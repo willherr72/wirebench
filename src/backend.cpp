@@ -1,6 +1,8 @@
 #include "backend.h"
+#include "names.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 
@@ -12,6 +14,18 @@ Backend::Backend(FilePicker *picker) : chooser(picker) {
             requestOpen(url.toLocalFile());
         else
             report(tr("Choose a local text file."));
+    });
+    connect(picker, &FilePicker::namesSelected, this, [this](const QUrl &url) {
+        if (!url.isLocalFile()) {
+            report(tr("Choose a local text file."));
+            return;
+        }
+        const auto input = NameSource::read(url.toLocalFile());
+        if (input.contains("error")) report(input["error"].toString());
+        else {
+            clearMessage();
+            emit namesReady(input);
+        }
     });
     connect(picker, &FilePicker::exportSelected, this, [this](const QUrl &url) {
         if (history.isEmpty() || exporting.isEmpty() || exporting != documentBytes()) {
@@ -32,6 +46,9 @@ bool Backend::report(const QString &msg) {
 }
 void Backend::choose() {
     if (chooser) chooser->openProgram();
+}
+void Backend::chooseNames() {
+    if (chooser && canExport()) chooser->openNames();
 }
 void Backend::example() {
     requestOpen(":/example.txt");
@@ -58,7 +75,10 @@ bool Backend::load(const QString &path, Mode mode) {
     if (!file.atEnd() || file.error() != QFile::NoError)
         return report(tr("Cannot read this file in full. The limit is 1 MiB."));
     Document next;
-    if (mode == Mode::HiPot || (mode == Mode::Auto && bytes.contains("HIPOTASSEMBLY , On"))) {
+    const bool wir = QFileInfo(path).suffix().compare("wir", Qt::CaseInsensitive) == 0;
+    if (mode == Mode::Standalone || (mode == Mode::Auto && wir)) {
+        if (auto e = next.emplace<Wirelist>().parse(bytes); !e.isEmpty()) return report(e);
+    } else if (mode == Mode::HiPot || (mode == Mode::Auto && bytes.contains("HIPOTASSEMBLY , On"))) {
         if (!next.emplace<HipotProgram>().parse(bytes))
             return report(tr("Expected a wire-only 4250 DC HiPot program with matching settings."));
     } else if (const auto error = std::get<Program>(next).parse(bytes); !error.isEmpty()) {
@@ -86,7 +106,7 @@ void Backend::exportCopy() {
     QDir dir = source.startsWith(":/") ? QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation))
                                        : file.absoluteDir();
     exporting = documentBytes();
-    chooser->exportProgram(QUrl::fromLocalFile(dir.filePath(file.completeBaseName() + "-edited.txt")));
+    chooser->exportProgram(QUrl::fromLocalFile(dir.filePath(file.completeBaseName() + (isStandalone() ? "-edited.wir" : "-edited.txt"))));
 }
 bool Backend::save(const QString &path) {
     if (history.isEmpty()) return report(tr("Open a program first."));
@@ -94,9 +114,15 @@ bool Backend::save(const QString &path) {
     QFileInfo info(path);
     if (info.exists() || info.isSymLink())
         return report(tr("Choose a new filename. Wirebench keeps existing files intact."));
-    if (info.suffix().compare("txt", Qt::CaseInsensitive)) return report(tr("Use a .txt filename."));
+    if (info.suffix().compare(isStandalone() ? "wir" : "txt", Qt::CaseInsensitive))
+        return report(isStandalone() ? tr("Use a .wir filename.") : tr("Use a .txt filename."));
     const auto data = documentBytes();
-    if (isHipot()) {
+    if (data.size() > 1024 * 1024) return report(tr("The exported program would exceed 1 MiB."));
+    if (isStandalone()) {
+        Wirelist check;
+        if (!check.parse(data).isEmpty() || check.names() != std::get<Wirelist>(history.at(pos)).names())
+            return report(tr("The edited .wir did not pass verification."));
+    } else if (isHipot()) {
         HipotProgram check;
         if (!check.parse(data) || check.readOnly() || check.view() != std::get<HipotProgram>(history.at(pos)).view())
             return report(tr("The edited HiPot profile did not pass verification."));
@@ -149,12 +175,21 @@ bool Backend::record(const Document &next) {
 }
 bool Backend::updateNames(const QVariantMap &names) {
     if (history.isEmpty()) return false;
-    if (isHipot()) return editHipot({{}, names, std::nullopt});
-    Program next = current();
+    Document next = history.at(pos);
+    if (const auto error = prepareNames(next, names); !error.isEmpty()) return report(error);
+    return record(next);
+}
+
+QString Backend::prepareNames(Document &document, const QVariantMap &names) const {
+    if (isStandalone())
+        return std::get<Wirelist>(document).edit(std::get<Wirelist>(history.first()), names);
+    if (isHipot())
+        return std::get<HipotProgram>(document).edit(std::get<HipotProgram>(history.first()), {{}, names, std::nullopt});
+    auto &next = std::get<Program>(document);
     for (auto it = names.cbegin(); it != names.cend(); ++it) {
         const auto pin = it.key();
         if (!next.rows.contains(pin) && !next.columns.contains(pin))
-            return report(tr("No checks use %1.").arg(pin));
+            return tr("No checks use %1.").arg(pin);
         auto value = it.value().toString().trimmed();
         if (value.isEmpty())
             next.labels.remove(pin);
@@ -163,10 +198,50 @@ bool Backend::updateNames(const QVariantMap &names) {
             next.labels[pin] = value;
         }
     }
-    return apply(next);
+    return next.validate();
+}
+
+QVariantMap Backend::previewNames(const QVariantMap &input, const QVariantMap &draft, bool replace,
+                                  bool netnames, bool includeUnused) const {
+    if (!canExport()) return {{"error", tr("Open an editable program first.")}};
+    const auto doc = view();
+    auto pendingNames = doc["labels"].toMap();
+    for (auto it = draft.cbegin(); it != draft.cend(); ++it) pendingNames.insert(it.key(), it.value());
+    const auto sourceNames = input[netnames ? "netnames" : "labels"].toMap();
+    const auto pins = doc["rows"].toStringList() + doc["columns"].toStringList();
+    const auto wired = doc["wiredPins"].toStringList();
+    static const QRegularExpression hd25(R"(^J[12]-0(?:0[1-9]|1[0-9]|2[0-5])\z)");
+    QStringList unmatched, kept;
+    QVariantList rows;
+    QVariantMap updates;
+    for (auto it = sourceNames.cbegin(); it != sourceNames.cend(); ++it) {
+        const auto pin = it.key();
+        if (isHipot() ? !(wired.contains(pin) || (includeUnused && hd25.match(pin).hasMatch())) : !pins.contains(pin)) {
+            unmatched << pin;
+            continue;
+        }
+        const auto before = pendingNames[pin].toString().trimmed();
+        auto name = it.value().toString().trimmed();
+        if (name.isEmpty()) continue;
+        if (!isStandalone()) {
+            if (name.endsWith("-P", Qt::CaseInsensitive) || name.endsWith("-S", Qt::CaseInsensitive))
+                name = name.chopped(2) + name.right(2).toUpper();
+            else name += pin.startsWith("J1-") ? "-P" : "-S";
+        }
+        if (before == name || (!replace && !before.isEmpty())) {
+            kept << pin;
+            continue;
+        }
+        updates[pin] = name;
+        pendingNames[pin] = name;
+        rows << QVariantMap{{"pin", pin}, {"before", before}, {"after", name}};
+    }
+    Document candidate = history.at(pos);
+    return {{"updates", updates}, {"rows", rows}, {"unmatched", unmatched}, {"kept", kept},
+            {"error", prepareNames(candidate, pendingNames)}};
 }
 bool Backend::updatePair(int i, QString expected, QString tolerance, QString settle) {
-    if (history.isEmpty() || isHipot() || i < 0 || i >= current().checks.size()) return report(tr("Select an existing pair."));
+    if (history.isEmpty() || isHipot() || isStandalone() || i < 0 || i >= current().checks.size()) return report(tr("Select an existing pair."));
     Program next = current();
     auto &c = next.checks[i];
     c.expected = expected.trimmed().toUpper();
@@ -191,6 +266,11 @@ void Backend::redo() {
 
 QVariantMap Backend::view() const {
     if (history.isEmpty()) return {};
+    if (isStandalone()) {
+        auto info = std::get<Wirelist>(history.at(pos)).view(std::get<Wirelist>(history.first()));
+        info["file"] = QFileInfo(source).fileName();
+        return info;
+    }
     if (isHipot()) {
         const auto &p = std::get<HipotProgram>(history.at(pos));
         auto info = p.view();

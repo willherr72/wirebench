@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(wirebench VERSION 0.6.0 LANGUAGES CXX)
+project(wirebench VERSION 0.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,6 +34,7 @@ set_tests_properties(wirebench_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offs
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+  add_test(NAME names COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/names.py $<TARGET_FILE:wirebench>)
   add_test(NAME hipot COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/hipot.py
            $<TARGET_FILE:wirebench> ${CMAKE_CURRENT_SOURCE_DIR}/tests/hipot-example.txt)
   add_test(NAME ctl COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctl.py $<TARGET_FILE:wirebench>)
@@ -51,6 +52,7 @@ endif()
 include(GNUInstallDirs)
 install(TARGETS wirebench RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/wirebench.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/wirebench.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages)
 install(FILES share/wirebench.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/wirebench)
 install(FILES standalone/WBCOIL.CMP standalone/WBREAD.LUA HARDWARE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/wirebench)

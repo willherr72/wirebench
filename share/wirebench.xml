@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-cirris-wirelist">
+    <comment>Cirris standalone wirelist</comment>
+    <comment xml:lang="da">Selvstændig Cirris-ledningsliste</comment>
+    <comment xml:lang="ar">قائمة توصيلات Cirris مستقلة</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.wir"/>
+    <icon name="wirebench"/>
+  </mime-type>
+</mime-info>

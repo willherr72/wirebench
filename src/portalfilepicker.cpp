@@ -69,7 +69,8 @@ void registerPortalFilterTypes() {
     Q_UNUSED(registered);
 }
 
-PortalFileFilter programFilter() {
+PortalFileFilter programFilter(bool wir) {
+    if (wir) return {QStringLiteral("Cirris (*.wir)"), {{0, QStringLiteral("*.[wW][iI][rR]")}}};
     return {QStringLiteral("Easy-Wire (*.txt)"), {{0, QStringLiteral("*.[tT][xX][tT]")}}};
 }
 
@@ -98,29 +99,41 @@ PortalFilePicker::~PortalFilePicker() {
 }
 
 void PortalFilePicker::openProgram() {
+    chooseSource(Action::Open);
+}
+
+void PortalFilePicker::openNames() {
+    chooseSource(Action::Names);
+}
+
+void PortalFilePicker::chooseSource(Action action) {
+    const PortalFileFilter programs{QStringLiteral("Cirris (*.txt, *.wir)"),
+                                    programFilter(false).rules + programFilter(true).rules};
     QVariantMap options;
     options.insert(QStringLiteral("accept_label"), tr("Open"));
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("multiple"), false);
     options.insert(QStringLiteral("current_folder"), portalPathBytes(openFolder()));
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{programFilter()}));
-    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(programFilter()));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{programs, programFilter(false), programFilter(true)}));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(programs));
 
-    requestFile(QStringLiteral("OpenFile"), tr("Open Learn export"), options, Action::Open);
+    requestFile(QStringLiteral("OpenFile"), action == Action::Names ? tr("Copy names from file") : tr("Open program"), options, action);
 }
 
 void PortalFilePicker::exportProgram(const QUrl &suggestedUrl) {
     const QFileInfo target(suggestedUrl.toLocalFile());
+    const bool wir = target.suffix().compare("wir", Qt::CaseInsensitive) == 0;
+    const auto filter = programFilter(wir);
 
     QVariantMap options;
     options.insert(QStringLiteral("accept_label"), tr("Export"));
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath()));
     options.insert(QStringLiteral("current_name"), target.fileName());
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{programFilter()}));
-    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(programFilter()));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{filter}));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(filter));
 
-    requestFile(QStringLiteral("SaveFile"), tr("Export Easy-Wire program"),
+    requestFile(QStringLiteral("SaveFile"), wir ? tr("Export Cirris wirelist") : tr("Export Easy-Wire program"),
                 options, Action::Export);
 }
 
@@ -230,6 +243,10 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         return;
 
     const QUrl url(uris.first());
+    if (action == Action::Names) {
+        emit namesSelected(url);
+        return;
+    }
     if (action == Action::Open) {
         emit openSelected(url);
         return;

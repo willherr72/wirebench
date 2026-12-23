@@ -31,10 +31,11 @@ ApplicationWindow {
     readonly property var rows: doc.rows || []
     readonly property var cols: doc.columns || []
     readonly property var labels: doc.labels || ({})
+    readonly property bool standalone: doc.standalone === true
     readonly property bool loaded: pairs.length > 0
     readonly property bool hipot: doc.waveform === "DC"
     readonly property bool compact: height < 690
-    readonly property bool editable: loaded || (hipot && !doc.readOnly)
+    readonly property bool editable: standalone || loaded || (hipot && !doc.readOnly)
     readonly property var hvInputs: [dwVoltage,dwCurrent,dwDwell,irVoltage,irResistance,irTime]
     property int selected: 0
     readonly property var pair: pairs[selected] || ({})
@@ -123,6 +124,9 @@ ApplicationWindow {
     Connections {
         target: backend
         function onChanged() { win.reset() }
+        function onNamesReady(input) {
+            if (pins.opened) copyNames.start(input)
+        }
         function onLoaded() {
             win.selected=0
             canvas.contentX=0
@@ -130,6 +134,7 @@ ApplicationWindow {
             win.reset()
             netList.contentY=0
             hvScroll.contentY=0
+            wireText.positionViewAtBeginning()
             if (win.hipot) netList.forceActiveFocus()
             else canvas.forceActiveFocus()
         }
@@ -299,7 +304,7 @@ ApplicationWindow {
                 ActionBtn {text: qsTr("Open"); onClicked: win.chooseFile()}
                 ActionBtn {text: qsTr("Undo"); quiet: true; horizontalPadding: 7; visible: win.editable; enabled: backend.canUndo || win.pending; onClicked: win.undo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Undo")}
                 ActionBtn {text: qsTr("Redo"); quiet: true; horizontalPadding: 7; visible: win.editable; enabled: backend.canRedo && !win.pending; onClicked: backend.redo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Redo")}
-                ActionBtn {text: qsTr("Pin names"); visible: win.loaded; onClicked: win.showPins()}
+                ActionBtn {text: qsTr("Pin names"); visible: win.loaded || win.standalone; onClicked: win.showPins()}
                 ActionBtn {text: qsTr("Review & export"); visible: win.editable; primary: true; onClicked: win.showReview()}
                 ActionBtn {text: "?"; quiet: true; onClicked: help.open()}
             }
@@ -307,14 +312,14 @@ ApplicationWindow {
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: !win.loaded && !win.hipot
+                visible: !win.loaded && !win.hipot && !win.standalone
                 ColumnLayout {
                     anchors.centerIn: parent
                     width: Math.min(parent.width-80,540)
                     spacing: 18
                     Image {source: "qrc:/wirebench.svg"; sourceSize: Qt.size(60,60); Layout.alignment: Qt.AlignHCenter}
                     Heading {text: qsTr("Edit a learned program"); Layout.alignment: Qt.AlignHCenter; font.pixelSize: 27}
-                    Hint {text: qsTr("Edit a low-voltage Learn file or a Cirris 4250 DC HiPot program offline."); font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter}
+                    Hint {text: qsTr("Open a Learn or 4250 DC HiPot .txt file, or edit labels in a standalone .wir file."); font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter}
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: 12
@@ -324,6 +329,46 @@ ApplicationWindow {
                         ActionBtn {text: qsTr("Try HiPot example"); onClicked: backend.hipotExample()}
                     }
                 }
+            }
+            ColumnLayout {
+                objectName: "standaloneReview"
+                visible: win.standalone
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.margins: 24
+                spacing: 12
+                RowLayout {
+                    Heading {Layout.fillWidth: true; text: qsTr("Standalone wirelist")}
+                    Tag {color: win.teal; text: qsTr("%1 pins    /    %2 labels").arg(win.rows.length+win.cols.length).arg(Object.keys(win.labels).length)}
+                }
+                Hint {text: qsTr("Use Pin names to edit or copy labels. Wiring, components and test settings stay as written.")}
+                Rule {}
+                ListView {
+                    id: wireText
+                    clip: true
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    model: win.standalone ? win.doc.text.split("\n") : []
+                    ScrollBar.vertical: ScrollBar {}
+                    boundsBehavior: Flickable.StopAtBounds
+                    delegate: RowLayout {
+                        required property int index
+                        required property string modelData
+                        width: wireText.width-18
+                        spacing: 16
+                        Txt {Layout.preferredWidth: 60; Layout.alignment: Qt.AlignTop; horizontalAlignment: Text.AlignRight; color: win.muted; font.family: "monospace"; text: index+1}
+                        Txt {
+                            Layout.fillWidth: true
+                            font.family: "monospace"
+                            text: modelData
+                            color: modelData.trim().startsWith("*") ? win.muted : modelData.includes("=") || modelData.trim()==="LABELS" ? win.teal : win.fg
+                            wrapMode: Text.Wrap
+                            elide: Text.ElideNone
+                        }
+                    }
+                }
+                Rule {}
+                Hint {color: win.warning; text: qsTr("Experimental .wir editing. Verify the file and safety settings on the intended tester before use.")}
             }
             RowLayout {
                 id: highVoltage
@@ -899,26 +944,34 @@ ApplicationWindow {
                 if (!slot.value.trim() && slot.pin && (!win.hipot || slot.wired)) slot.value="PIN"+slot.pin.slice(-2)+(i%2===0 ? "-P" : "-S")
             }
         }
-        function save() {
+        function draft() {
             let names={}
             for (let i=0;i<fields.count;i++) {
                 let slot=pins.slotAt(i)
                 if (slot.pin) names[slot.pin]=slot.value
             }
-            if (backend.updateNames(names)) pins.close()
+            return names
+        }
+        function save() {
+            if (backend.updateNames(draft())) pins.close()
         }
         function cancel() {backend.clearMessage(); pins.close()}
-        Shortcut {sequence: "Escape"; enabled: pins.opened; onActivated: pins.cancel()}
+        Shortcut {sequence: "Escape"; enabled: pins.opened && !copyNames.visible; onActivated: pins.cancel()}
         onOpened: {
             namesView.contentY=0
-            const i=win.hipot ? 0 : win.rows.indexOf(win.pair.from)*2
+            const i=win.standalone ? (win.rows.length ? 0 : 1) : win.hipot ? 0 : win.rows.indexOf(win.pair.from)*2
             if (i>=0) pins.slotAt(i).focusField()
         }
         ColumnLayout {
             anchors.fill: parent
             spacing: 12
-            Heading {text: qsTr("Pin names")}
-            Hint {text: qsTr("Enter the signal on each side. Wirebench adds -P to J1 and -S to J2 for the report. Blank fields keep the bare pin.")}
+            RowLayout {
+                Heading {Layout.fillWidth: true; text: qsTr("Pin names")}
+                ActionBtn {objectName: "copyFromFile"; text: qsTr("Copy from file…"); onClicked: backend.chooseNames()}
+            }
+            Hint {text: win.standalone
+                ? qsTr("Standalone labels use up to 30 letters, digits, _ or -. No leading digits or pin addresses. Labels are saved as entered.")
+                : qsTr("Enter the signal on each side. Wirebench adds -P to J1 and -S to J2 for the report. Blank fields keep the bare pin.")}
             Hint {
                 visible: win.hipot
                 text: qsTr("Only highlighted pins have wires. Fill blanks leaves unconnected pins alone.")
@@ -980,10 +1033,99 @@ ApplicationWindow {
             }
             Hint {visible: backend.message!==""; text: backend.message; color: win.warning}
             RowLayout {
-                ActionBtn {text: qsTr("Fill blanks with PIN numbers"); onClicked: pins.fill()}
+                ActionBtn {visible: !win.standalone; text: qsTr("Fill blanks with PIN numbers"); onClicked: pins.fill()}
                 Item {Layout.fillWidth: true}
                 ActionBtn {text: qsTr("Cancel"); onClicked: pins.cancel()}
                 ActionBtn {objectName: "applyNames"; text: qsTr("Apply names"); primary: true; onClicked: pins.save()}
+            }
+        }
+    }
+    Panel {
+        id: copyNames
+        objectName: "copyNames"
+        width: Math.min(win.width-64,730)
+        height: Math.min(win.height-72,630)
+        property var source: ({})
+        property var draft: ({})
+        readonly property bool hasLabels: Object.keys(source.labels || {}).length > 0
+        readonly property bool hasNets: Object.keys(source.netnames || {}).length > 0
+        readonly property bool netMode: hasNets && (!hasLabels || useNets.checked)
+        readonly property var plan: visible ? backend.previewNames(source, draft, replaceNames.checked, netMode, unusedPins.checked) : ({})
+        readonly property var entries: plan.rows || []
+        function start(input) {
+            source=input
+            draft=pins.draft()
+            useNets.checked=false
+            replaceNames.checked=false
+            unusedPins.checked=false
+            open()
+        }
+        function stage() {
+            for (let i=0; i<fields.count; ++i) {
+                const slot=pins.slotAt(i)
+                if (plan.updates[slot.pin]) slot.value=plan.updates[slot.pin]
+            }
+            close()
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            Heading {text: qsTr("Copy names from file")}
+            Txt {Layout.fillWidth: true; text: copyNames.source.file || ""; color: win.teal; elide: Text.ElideMiddle}
+            Hint {text: copyNames.netMode
+                ? qsTr("NETNAMES applies each name to its listed pin only. Other pins on the net stay unchanged.")
+                : qsTr("Names match by physical pin. Blank names in the source never clear a pin.")}
+            Flow {
+                Layout.fillWidth: true
+                CheckBox {id: replaceNames; objectName: "replaceNames"; text: qsTr("Replace existing names")}
+                CheckBox {id: useNets; objectName: "useNets"; visible: copyNames.hasLabels && copyNames.hasNets; text: qsTr("Use NETNAMES")}
+                CheckBox {id: unusedPins; objectName: "includeUnused"; visible: win.hipot; text: qsTr("Include unconnected pins")}
+            }
+            Tag {text: qsTr("%1 changes    /    %2 kept    /    %3 unmatched").arg(copyNames.entries.length).arg((copyNames.plan.kept || []).length).arg((copyNames.plan.unmatched || []).length)}
+            Txt {
+                Layout.fillWidth: true
+                visible: !!(copyNames.plan.unmatched || []).length
+                text: qsTr("Unmatched    %1").arg((copyNames.plan.unmatched || []).join(", "))
+                color: win.muted
+                font.pixelSize: 12
+            }
+            Rule {}
+            RowLayout {
+                Layout.rightMargin: 16
+                Tag {Layout.preferredWidth: 85; text: qsTr("Pin")}
+                Tag {Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Current name")}
+                Tag {Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Proposed name")}
+            }
+            ListView {
+                id: namePreview
+                objectName: "namePreview"
+                Layout.fillHeight: true
+                Layout.fillWidth: true
+                clip: true
+                spacing: 7
+                model: copyNames.entries
+                onModelChanged: positionViewAtBeginning()
+                ScrollBar.vertical: ScrollBar {}
+                delegate: RowLayout {
+                    required property var modelData
+                    width: namePreview.width-16
+                    Txt {Layout.preferredWidth: 85; text: modelData.pin; font.family: "monospace"}
+                    Txt {Layout.fillWidth: true; Layout.preferredWidth: 1; text: modelData.before || "—"; color: win.muted; font.family: "monospace"; wrapMode: Text.Wrap; elide: Text.ElideNone}
+                    Txt {Layout.fillWidth: true; Layout.preferredWidth: 1; text: modelData.after; color: win.teal; font.family: "monospace"; wrapMode: Text.Wrap; elide: Text.ElideNone}
+                }
+                Hint {anchors.centerIn: parent; visible: !namePreview.count; text: qsTr("No matching names to change.")}
+            }
+            Hint {visible: !!copyNames.plan.error; color: win.warning; text: copyNames.plan.error || ""}
+            RowLayout {
+                Item {Layout.fillWidth: true}
+                ActionBtn {text: qsTr("Cancel"); onClicked: copyNames.close()}
+                ActionBtn {
+                    objectName: "useNames"
+                    text: qsTr("Use names")
+                    primary: true
+                    enabled: !copyNames.plan.error && copyNames.entries.length>0
+                    onClicked: copyNames.stage()
+                }
             }
         }
     }
@@ -1001,7 +1143,7 @@ ApplicationWindow {
             spacing: 15
             Heading {text: qsTr("Review changes")}
             Hint {
-                text: win.hipot
+                text: win.standalone ? qsTr("Standalone .wir    /    %1 label changes").arg((win.doc.changes || []).length) : win.hipot
                     ? qsTr("Cirris 4250 DC HiPot    /    Changes since opening %1").arg((win.doc.changes || []).length)
                     : qsTr("%1 checks    /    %2 changes since opening").arg(win.pairs.length).arg((win.doc.changes || []).length)
             }
@@ -1041,7 +1183,7 @@ ApplicationWindow {
                       .arg(win.doc.safetySwitch ? qsTr("On") : qsTr("Off")) + "\n"
                       + qsTr("Start settings are unchanged. Check the nets, limits, fixture and safety interlock before use.")
             }
-            Hint {text: qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release.")}
+            Hint {text: win.standalone ? qsTr("Export saves a new .wir copy. Check the labels on the intended tester.") : qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release.")}
             RowLayout {
                 Item {Layout.fillWidth: true}
                 ActionBtn {text: qsTr("Back"); onClicked: review.close()}

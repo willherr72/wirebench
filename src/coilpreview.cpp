@@ -1,6 +1,6 @@
 #include "coilpreview.h"
+#include "wirelist.h"
 #include <QJsonArray>
-#include <QRegularExpression>
 
 // Review data only. Do not invent a tester signature, adapter IDs, netlist,
 // SCRIPT path, CRC, timestamp or high-voltage preferences for a .wir file.
@@ -17,9 +17,8 @@ QJsonObject coilPreview(const Program &program) {
                           .arg(++step)
                           .arg(p.from, p.to, p.expected, p.tolerance, p.settle));
     }
-    static const QRegularExpression label(R"(^[A-Za-z_-][A-Za-z0-9_-]{0,29}\z)");
     for (auto it = program.labels.cbegin(); it != program.labels.cend(); ++it) {
-        if (!label.match(it.value()).hasMatch())
+        if (!Wirelist::validLabel(it.value()))
             warnings.append(it.key() + " needs a standalone-compatible label.");
         labels.append(it.key() + " = " + it.value());
     }

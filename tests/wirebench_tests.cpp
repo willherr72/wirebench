@@ -435,6 +435,7 @@ private slots:
         public:
             QUrl suggestion;
             void openProgram() override {}
+            void openNames() override {}
             void exportProgram(const QUrl &url) override {suggestion=url;}
         } picker;
         QTemporaryDir dir;
@@ -680,7 +681,14 @@ private slots:
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend;
+        class Picker : public FilePicker {
+          public:
+            QUrl input;
+            void openProgram() override {}
+            void openNames() override { emit namesSelected(input); }
+            void exportProgram(const QUrl &) override {}
+        } picker;
+        Backend backend(&picker);
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -747,6 +755,47 @@ private slots:
                               button->mapToScene(button->boundingRect().center()).toPoint());
         };
         const auto before = backend.view();
+        const auto donor = dir.filePath("names.txt");
+        QVERIFY(write(donor, "NETNAMES\nBEGIN\n  MOTOR, J1-001\nEND\nCUSTOM_LABELS\nBEGIN\n"
+                             "  J1-001, RUN\n  J2-001, RUN\n  J1-002, SUPPLY\n  J2-005, BRAKE\nEND\n"));
+        picker.input = QUrl::fromLocalFile(donor);
+        auto *copy = window->findChild<QObject *>("copyNames");
+        auto *pinDialog = window->findChild<QObject *>("pins");
+        QVERIFY(copy && pinDialog);
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pinDialog->property("opened").toBool());
+        auto *draft = item(window->contentItem(), "pin-J1-001");
+        QVERIFY(draft);
+        draft->setProperty("text", "TEMP");
+        click("copyFromFile");
+        QTRY_VERIFY(copy->property("opened").toBool());
+        auto *preview = item(window->contentItem(), "namePreview");
+        QVERIFY(preview);
+        QTRY_COMPARE(preview->property("count").toInt(), 1);
+        click("replaceNames");
+        QTRY_COMPARE(preview->property("count").toInt(), 3);
+        click("includeUnused");
+        QTRY_COMPARE(preview->property("count").toInt(), 4);
+        click("useNets");
+        QTRY_COMPARE(preview->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!copy->property("visible").toBool());
+        QVERIFY(pinDialog->property("opened").toBool());
+        QCOMPARE(draft->property("text").toString(), QString("TEMP"));
+        QCOMPARE(backend.view(), before);
+        click("copyFromFile");
+        QTRY_VERIFY(copy->property("opened").toBool());
+        QTRY_COMPARE(preview->property("count").toInt(), 1);
+        click("useNames");
+        QTRY_VERIFY(!copy->property("visible").toBool());
+        QCOMPARE(draft->property("text").toString(), QString("TEMP"));
+        QCOMPARE(item(window->contentItem(), "pin-J2-001")->property("text").toString(), QString("RUN-S"));
+        QCOMPARE(backend.view(), before);
+        click("applyNames");
+        QTRY_VERIFY(!pinDialog->property("visible").toBool());
+        QCOMPARE(backend.view()["labels"].toMap().size(), 3);
+        backend.undo();
+        QCOMPARE(backend.view(), before);
         QTest::keyClick(window,Qt::Key_E,Qt::ControlModifier);
         QTRY_VERIFY(wirePopup->property("opened").toBool());
         auto *to = item(window->contentItem(),"wireTo");
@@ -757,9 +806,9 @@ private slots:
         auto *steps = item(window->contentItem(),"wireSteps");
         QVERIFY(steps);
         QTRY_COMPARE(steps->property("count").toInt(),4);
-        auto *preview = item(window->contentItem(),"wireChanges");
-        QVERIFY(preview);
-        QTRY_COMPARE(preview->property("count").toInt(),4); // 2 old nets, the merged net and the added wire
+        auto *wireChanges = item(window->contentItem(),"wireChanges");
+        QVERIFY(wireChanges);
+        QTRY_COMPARE(wireChanges->property("count").toInt(),4); // 2 old nets, the merged net and the added wire
         QCOMPARE(backend.view(),before);
         QTest::keyClick(window,Qt::Key_Escape);
         QTRY_VERIFY(!wirePopup->property("visible").toBool());
@@ -802,6 +851,27 @@ private slots:
         QCOMPARE(backend.view()["wireCount"].toInt(),2);
         backend.undo();
         QCOMPARE(backend.view(),before);
+        const auto wir = dir.filePath("tester.WIR");
+        QVERIFY(write(wir, "(ABCDEF-MULTI\nJ1 ABC123\nJ2 DEF456\nWIRE LIST SIGNATURE:TEST1\n"
+                           "1 J1-001 J2-001\n*Version:4\n)\n"));
+        QVERIFY(backend.load(wir, Backend::Mode::Auto));
+        QTRY_VERIFY(item(window->contentItem(), "standaloneReview")->isVisible());
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pinDialog->property("opened").toBool());
+        click("copyFromFile");
+        QTRY_VERIFY(copy->property("opened").toBool());
+        QTRY_COMPARE(preview->property("count").toInt(), 2);
+        QVERIFY(!item(window->contentItem(), "useNames")->isEnabled()); // Both pins would be RUN.
+        click("useNets");
+        QTRY_COMPARE(preview->property("count").toInt(), 1);
+        click("useNames");
+        QTRY_VERIFY(!copy->property("visible").toBool());
+        click("applyNames");
+        QTRY_VERIFY(!pinDialog->property("visible").toBool());
+        QCOMPARE(backend.view()["labels"].toMap()["J1-001"].toString(), QString("MOTOR"));
+        QVERIFY(backend.dirty());
+        backend.undo();
+        QVERIFY(!backend.dirty());
         backend.example();
         QTRY_VERIFY(!hv->isVisible());
         QTRY_VERIFY(item(window->contentItem(),"expected"));

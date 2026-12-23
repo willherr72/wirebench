@@ -18,7 +18,7 @@
 
 int main(int argc, char *argv[]) {
     const QByteArray command = argc > 1 ? argv[1] : "";
-    if (command == "hipot" || command == "ctl" || command == "check" || command == "export" ||
+    if (command == "wir" || command == "copy-names" || command == "hipot" || command == "ctl" || command == "check" || command == "export" ||
         command == "skill" || command.startsWith('-')) {
         QCoreApplication app(argc, argv);
         return cli(app.arguments().mid(1));

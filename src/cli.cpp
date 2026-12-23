@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "names.h"
 #include "ctl.h"
 #include "backend.h"
 #include <QDir>
@@ -17,6 +18,9 @@ int cli(QStringList args) {
                           "[--dw-dwell ms] [--ir-voltage V] [--ir-resistance MOhm] [--ir-time ms] "
                           "[--name PIN=SIGNAL] [--add-wire J1-PIN,J2-PIN] [--remove-wire J1-PIN,J2-PIN] "
                           "[--replace-wire OLD_J1,OLD_J2,NEW_J1,NEW_J2] [--json]\n"
+                          "wirebench wir FILE.wir [--name PIN=LABEL] [--output NEW.wir] [--json]\n"
+                          "wirebench copy-names SOURCE TARGET [--netnames] [--replace] [--include-unused] "
+                          "[--output NEW] [--json]\n"
                           "wirebench ctl --help\n"
                           "wirebench skill install [--json]\n";
     auto fail = [&](const QString &s) {
@@ -41,6 +45,75 @@ int cli(QStringList args) {
             !dest.open(QIODevice::NewOnly | QIODevice::WriteOnly) || dest.write(source.readAll()) != source.size())
             return fail("Cannot install skill. Check for an existing SKILL.md.");
         out << (json ? "{\"installed\":true}" : path) << '\n';
+        return 0;
+    }
+    if (args.value(0) == "wir" || args.value(0) == "copy-names") {
+        const bool copy = args[0] == "copy-names";
+        const int first = copy ? 3 : 2;
+        if (args.size() < first) return fail(usage);
+        Backend b;
+        if (!b.load(args[first-1], copy ? Backend::Mode::Auto : Backend::Mode::Standalone)) return fail(b.message());
+        bool replace = false, nets = false, unused = false;
+        QString output;
+        QVariantMap names;
+        for (int i = first; i < args.size(); ++i) {
+            const auto option = args[i];
+            const auto value = args.value(i+1);
+            if (copy && option == "--replace") replace = true;
+            else if (copy && option == "--netnames") nets = true;
+            else if (copy && option == "--include-unused") unused = true;
+            else if (value.isEmpty() || value.startsWith("--")) return fail(usage);
+            else if (option == "--output" && output.isEmpty()) {
+                output = value;
+                ++i;
+            } else if (!copy && option == "--name" && value.count('=') == 1) {
+                const auto pin = value.section('=', 0, 0);
+                if (names.contains(pin)) return fail("Repeated pin name.");
+                names[pin] = value.section('=', 1);
+                ++i;
+            } else return fail(usage);
+        }
+        QVariantMap summary;
+        if (copy) {
+            const auto input = NameSource::read(args[1]);
+            if (input.contains("error")) return fail(input["error"].toString());
+            if (nets && input["netnames"].toMap().isEmpty()) return fail("No NETNAMES in the source.");
+            if (unused && !b.view().contains("wiredPins")) return fail("--include-unused requires a HiPot target.");
+            nets = nets || input["labels"].toMap().isEmpty();
+            summary = b.previewNames(input, {}, replace, nets, unused);
+            if (!summary["error"].toString().isEmpty()) return fail(summary["error"].toString());
+            summary.remove("error");
+            summary["source"] = args[1];
+            summary["netnames"] = nets;
+            names = summary["updates"].toMap();
+            if (!output.isEmpty() && names.isEmpty()) return fail("No names to copy. No file written.");
+        }
+        if (!names.isEmpty() && !b.updateNames(names)) return fail(b.message());
+        if (!output.isEmpty() && !b.save(output)) return fail(b.message());
+        auto doc = b.view();
+        if (!copy) {
+            doc.remove("text");
+            summary = doc;
+        }
+        summary["file"] = doc["file"];
+        summary["changes"] = doc["changes"];
+        if (!output.isEmpty()) summary["output"] = output;
+        if (json) out << QJsonDocument::fromVariant(summary).toJson(QJsonDocument::Compact) << '\n';
+        else {
+            if (copy) {
+                out << (nets ? "NETNAMES" : "Pin labels") << "    " << names.size() << " changes, "
+                    << summary["kept"].toStringList().size() << " kept, "
+                    << summary["unmatched"].toStringList().size() << " unmatched\n";
+            } else {
+                out << "Cirris .wir    " << doc["file"].toString() << "    Labels only\n";
+                const auto labels = doc["labels"].toMap();
+                for (const auto &pin : doc["rows"].toStringList() + doc["columns"].toStringList())
+                    out << "  " << pin << "    " << labels.value(pin).toString() << '\n';
+            }
+            for (const auto &change : doc["changes"].toStringList()) out << change << '\n';
+            if (!output.isEmpty()) out << b.message() << '\n';
+            else out << "Preview only. No file written.\n";
+        }
         return 0;
     }
     if (args.size() >= 2 && args[0] == "hipot") {

@@ -1,6 +1,7 @@
 #pragma once
 #include "program.h"
 #include "hipot.h"
+#include "wirelist.h"
 #include "filepicker.h"
 #include <variant>
 
@@ -19,10 +20,13 @@ class Backend : public QObject {
     bool canUndo() const { return pos > 0; }
     bool canRedo() const { return pos + 1 < history.size(); }
     const Program &current() const { return std::get<Program>(history.at(pos)); }
-    enum class Mode { LowVoltage, HiPot, Auto };
+    enum class Mode { LowVoltage, HiPot, Standalone, Auto };
     bool load(const QString &path, Mode mode = Mode::LowVoltage);
     bool save(const QString &path);
     Q_INVOKABLE void choose();
+    Q_INVOKABLE void chooseNames();
+    Q_INVOKABLE QVariantMap previewNames(const QVariantMap &input, const QVariantMap &draft, bool replace,
+                                         bool netnames, bool includeUnused) const;
     Q_INVOKABLE void confirmOpen();
     Q_INVOKABLE void example();
     Q_INVOKABLE void hipotExample();
@@ -39,6 +43,7 @@ class Backend : public QObject {
   signals:
     void changed();
     void loaded();
+    void namesReady(const QVariantMap &input);
     void messageChanged();
     void discardRequested();
 
@@ -49,7 +54,9 @@ class Backend : public QObject {
     FilePicker *chooser;
     QString source, notice, pending;
     QByteArray saved, exporting;
-    using Document = std::variant<Program, HipotProgram>;
+    using Document = std::variant<Program, HipotProgram, Wirelist>;
+    QString prepareNames(Document &next, const QVariantMap &names) const;
+    bool isStandalone() const { return !history.isEmpty() && std::holds_alternative<Wirelist>(history.at(pos)); }
     bool isHipot() const { return !history.isEmpty() && std::holds_alternative<HipotProgram>(history.at(pos)); }
     bool canExport() const;
     QByteArray documentBytes() const;

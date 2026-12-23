@@ -15,6 +15,7 @@ public:
     ~PortalFilePicker() override;
 
     void openProgram() override;
+    void openNames() override;
     void exportProgram(const QUrl &suggestedUrl) override;
 
 private slots:
@@ -24,9 +25,11 @@ private:
     enum class Action {
         None,
         Open,
+        Names,
         Export
     };
 
+    void chooseSource(Action action);
     void requestFile(const QString &method, const QString &title,
                      QVariantMap options, Action action);
     bool connectToRequestPath(const QString &path);

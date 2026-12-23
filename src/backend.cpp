@@ -1,0 +1,205 @@
+#include "backend.h"
+#include "hipot.h"
+#include <QDir>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QStandardPaths>
+
+Backend::Backend(FilePicker *picker) : chooser(picker) {
+    if (!picker) return;
+    connect(picker, &FilePicker::failed, this, &Backend::report);
+    connect(picker, &FilePicker::openSelected, this, [this](const QUrl &url) {
+        if (url.isLocalFile())
+            requestOpen(url.toLocalFile());
+        else
+            report(tr("Choose a local text file."));
+    });
+    connect(picker, &FilePicker::exportSelected, this, [this](const QUrl &url) {
+        if (history.isEmpty() || exporting.isEmpty() || exporting != current().bytes()) {
+            report(tr("The program changed. Review it again before exporting."));
+            return;
+        }
+        exporting.clear();
+        if (url.isLocalFile())
+            save(url.toLocalFile());
+        else
+            report(tr("Choose a local text file."));
+    });
+}
+bool Backend::report(const QString &msg) {
+    notice = msg;
+    emit messageChanged();
+    return false;
+}
+void Backend::choose() {
+    if (chooser) chooser->openProgram();
+}
+void Backend::example() {
+    requestOpen(":/example.txt");
+}
+void Backend::requestOpen(const QString &path) {
+    pending = path;
+    if (dirty())
+        emit discardRequested();
+    else
+        confirmOpen();
+}
+void Backend::confirmOpen() {
+    load(pending, Mode::Auto);
+}
+
+bool Backend::load(const QString &path, Mode mode) {
+    QFile file(path);
+    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
+        return report(tr("Cannot open %1.").arg(path));
+    const auto bytes = file.read(1024 * 1024);
+    if (!file.atEnd() || file.error() != QFile::NoError)
+        return report(tr("Cannot read this file in full. The limit is 1 MiB."));
+    Program program;
+    QVariantMap info;
+    if (mode != Mode::LowVoltage && bytes.contains("HIPOTASSEMBLY , On")) info = inspectHipot(bytes);
+    if (info.isEmpty()) {
+        if (mode == Mode::HiPotReview || (mode == Mode::Auto && bytes.contains("HIPOTASSEMBLY , On")))
+            return report(tr("Expected a wire-only 4250 DC HiPot program with matching settings."));
+        if (auto error = program.parse(bytes); !error.isEmpty()) return report(error);
+    }
+    source = path;
+    inspection = info;
+    saved = bytes;
+    exporting.clear();
+    history.clear();
+    if (inspection.isEmpty()) history.append(program);
+    else inspection["file"] = QFileInfo(path).fileName();
+    pos = history.isEmpty() ? -1 : 0;
+    clearMessage();
+    emit changed();
+    emit loaded();
+    return true;
+}
+void Backend::exportCopy() {
+    if (!chooser || history.isEmpty()) return;
+    QFileInfo file(source);
+    QDir dir = source.startsWith(":/") ? QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation))
+                                       : file.absoluteDir();
+    exporting = current().bytes();
+    chooser->exportProgram(QUrl::fromLocalFile(dir.filePath(file.completeBaseName() + "-edited.txt")));
+}
+bool Backend::save(const QString &path) {
+    if (history.isEmpty()) return report(tr("Open a program first."));
+    QFileInfo info(path);
+    if (info.exists() || info.isSymLink())
+        return report(tr("Choose a new filename. Wirebench keeps existing files intact."));
+    if (info.suffix().compare("txt", Qt::CaseInsensitive)) return report(tr("Use a .txt filename."));
+    const auto data = current().bytes();
+    Program check;
+    if (auto e = check.parse(data); !e.isEmpty()) return report(e);
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        return report(tr("Export failed. %1").arg(file.errorString()));
+    saved = data;
+    emit changed();
+    report(tr("Saved %1").arg(path));
+    return true;
+}
+bool Backend::apply(const Program &next) {
+    if (auto e = next.validate(); !e.isEmpty()) return report(e);
+    clearMessage();
+    if (current().bytes() == next.bytes()) return true;
+    history.resize(pos + 1);
+    history.append(next);
+    ++pos;
+    emit changed();
+    return true;
+}
+bool Backend::updateNames(const QVariantMap &names) {
+    if (history.isEmpty()) return false;
+    Program next = current();
+    for (auto it = names.cbegin(); it != names.cend(); ++it) {
+        const auto pin = it.key();
+        if (!next.rows.contains(pin) && !next.columns.contains(pin))
+            return report(tr("No checks use %1.").arg(pin));
+        auto value = it.value().toString().trimmed();
+        if (value.isEmpty())
+            next.labels.remove(pin);
+        else {
+            if (!value.endsWith("-P") && !value.endsWith("-S")) value += next.suffix(pin);
+            next.labels[pin] = value;
+        }
+    }
+    return apply(next);
+}
+bool Backend::updatePair(int i, QString expected, QString tolerance, QString settle) {
+    if (history.isEmpty() || i < 0 || i >= current().checks.size()) return report(tr("Select an existing pair."));
+    Program next = current();
+    auto &c = next.checks[i];
+    c.expected = expected.trimmed().toUpper();
+    c.tolerance = tolerance.trimmed();
+    c.settle = settle.trimmed();
+    return apply(next);
+}
+void Backend::undo() {
+    if (canUndo()) {
+        --pos;
+        clearMessage();
+        emit changed();
+    }
+}
+void Backend::redo() {
+    if (canRedo()) {
+        ++pos;
+        clearMessage();
+        emit changed();
+    }
+}
+
+QVariantMap Backend::view() const {
+    if (history.isEmpty()) return inspection;
+    const auto &p = current(), &base = history.first();
+    QVariantList pairs;
+    QVariantMap ids, labels;
+    QStringList changes;
+    int opens = 0, wires = 0, edited = 0;
+    for (const auto &pin : p.rows + p.columns) {
+        auto name = p.labels.value(pin), original = base.labels.value(pin);
+        if (!name.isEmpty()) labels.insert(pin, name);
+        if (name != original)
+            changes << pin + "     " + (original.isEmpty() ? "—" : original) + "   →   " +
+                           (name.isEmpty() ? "—" : name);
+    }
+    int i = 0;
+    for (const auto &c : p.checks) {
+        const auto original = base.checks[i].description();
+        const auto kind = c.kind();
+        opens += kind == "open";
+        wires += kind == "continuity";
+        bool changed = c.description() != original;
+        if (changed) {
+            changes << c.id() + "     " + original + "   →   " + c.description();
+            ++edited;
+        }
+        ids.insert(c.id(), i++);
+        pairs.append(QVariantMap{{"from", c.from},
+                                 {"to", c.to},
+                                 {"expected", c.expected},
+                                 {"tolerance", c.tolerance},
+                                 {"settle", c.settle},
+                                 {"kind", kind},
+                                 {"original", original},
+                                 {"edited", changed},
+                                 {"description", c.description()}});
+    }
+    return {{"file", QFileInfo(source).fileName()},
+            {"rows", p.rows},
+            {"columns", p.columns},
+            {"pairs", pairs},
+            {"ids", ids},
+            {"labels", labels},
+            {"changes", changes},
+            {"edited", edited},
+            {"missing", p.missing()},
+            {"open", opens},
+            {"continuity", wires},
+            {"resistance", i - opens - wires},
+            {"unnamed", p.rows.size() + p.columns.size() - p.labels.size()}};
+}

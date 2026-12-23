@@ -1,0 +1,749 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: win
+    width: 1240
+    height: 816
+    minimumWidth: 820
+    minimumHeight: 610
+    visible: true
+    color: theme.background
+    title: (backend.dirty || pending ? "• " : "") + (doc.file ? doc.file + " — " : "") + "Wirebench"
+    Material.theme: theme.light ? Material.Light : Material.Dark
+    Material.accent: theme.accent
+    Material.background: theme.background
+    Material.foreground: theme.foreground
+
+    readonly property bool rtl: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property color fg: theme.foreground
+    readonly property color accent: theme.accent
+    readonly property color surface: Qt.tint(color,Qt.alpha(fg,0.045))
+    readonly property color edge: Qt.alpha(fg,0.15)
+    readonly property color muted: Qt.alpha(fg,0.71)
+    readonly property color teal: theme.light ? "#006956" : "#88ddc5"
+    readonly property color blue: theme.light ? "#205292" : "#9abdf9"
+    readonly property color warning: theme.light ? "#96420a" : "#efb980"
+    readonly property var doc: backend.view
+    readonly property var pairs: doc.pairs || []
+    readonly property var rows: doc.rows || []
+    readonly property var cols: doc.columns || []
+    readonly property var labels: doc.labels || ({})
+    readonly property bool loaded: pairs.length > 0
+    readonly property bool reviewingHipot: doc.readOnly === true
+    property int selected: 0
+    readonly property var pair: pairs[selected] || ({})
+    property bool forceQuit: false
+    property bool quitting: false
+    property bool pending: false
+    readonly property bool blocked: pins.visible || review.visible || discard.visible || help.visible
+
+    function reset() {
+        expected.text = pair.expected || ""
+        tolerance.text = pair.tolerance || ""
+        settle.text = pair.settle || ""
+        pending = false
+    }
+    function apply() {
+        if (!pending) return true
+        if (!backend.updatePair(selected,expected.text,tolerance.text,settle.text)) return false
+        reset()
+        canvas.forceActiveFocus()
+        return true
+    }
+    function selectPair(n) {
+        if (n >= 0 && n < pairs.length && apply()) {
+            selected = n
+            reset()
+            backend.clearMessage()
+            canvas.forceActiveFocus()
+        }
+    }
+    function showPins() {
+        if (!apply()) return
+        backend.clearMessage()
+        pins.populate()
+        pins.open()
+    }
+    function showReview() {
+        if (!apply()) return
+        backend.clearMessage()
+        review.open()
+    }
+    function undo() {
+        if (pending) reset()
+        else backend.undo()
+        canvas.forceActiveFocus()
+    }
+    function chooseFile() { if (apply()) backend.choose() }
+    function pretty(pin) {return (labels[pin] || pin || "")}
+    function cellId(r,c) {return doc.ids ? doc.ids[rows[r]+"-"+cols[c]] : undefined}
+    function moveBy(dr,dc) {
+        let r=rows.indexOf(pair.from)+dr, c=cols.indexOf(pair.to)+dc
+        while (r>=0 && c>=0 && r<rows.length && c<cols.length) {
+            let i=cellId(r,c)
+            if (i !== undefined) {
+                selectPair(i)
+                const x=(c+1)*canvas.cw, y=(r+1)*canvas.ch
+                canvas.contentX=Math.max(0,Math.min(x,Math.max(canvas.contentX,x+canvas.cw-canvas.width)))
+                canvas.contentY=Math.max(0,Math.min(y,Math.max(canvas.contentY,y+canvas.ch-canvas.height)))
+                return
+            }
+            r+=dr
+            c+=dc
+        }
+    }
+    Component.onCompleted: reset()
+    Connections {
+        target: backend
+        function onChanged() { win.reset() }
+        function onLoaded() {
+            win.selected=0
+            canvas.contentX=0
+            canvas.contentY=0
+            win.reset()
+            netList.contentY=0
+            if (win.reviewingHipot) netList.forceActiveFocus()
+            else canvas.forceActiveFocus()
+        }
+        function onDiscardRequested() { win.quitting=false; discard.open() }
+    }
+    onClosing: close => {
+        if (forceQuit) return
+        if (pins.visible || review.visible || help.visible) {close.accepted=false; return}
+        if (backend.dirty || pending) {
+            close.accepted=false
+            quitting=true
+            discard.open()
+        }
+    }
+
+    Shortcut { sequence: "Ctrl+O"; enabled: !win.blocked; onActivated: win.chooseFile() }
+    Shortcut { sequence: "Ctrl+S"; enabled: win.loaded && !win.blocked; onActivated: win.showReview() }
+    Shortcut { sequence: "Ctrl+L"; enabled: win.loaded && !win.blocked; onActivated: win.showPins() }
+    Shortcut { sequence: "Ctrl+Z"; enabled: !win.blocked && !expected.activeFocus && !tolerance.activeFocus && !settle.activeFocus; onActivated: win.undo() }
+    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: !win.blocked && !win.pending; onActivated: backend.redo() }
+    Shortcut { sequence: "Ctrl+Q"; enabled: !win.blocked; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+W"; enabled: !win.blocked; onActivated: win.close() }
+    Shortcut { sequence: "F1"; enabled: !win.blocked; onActivated: help.open() }
+    Shortcut { sequence: "Ctrl+?"; enabled: !win.blocked; onActivated: help.open() }
+
+    component Txt: Label {
+        color: win.fg
+        font.pixelSize: 14
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        verticalAlignment: Text.AlignVCenter
+    }
+    component ActionBtn: Button {
+        id: btn
+        property bool primary: false
+        property bool quiet: false
+        implicitHeight: 36
+        topInset: 0
+        bottomInset: 0
+        horizontalPadding: 15
+        hoverEnabled: true
+        opacity: enabled ? 1 : 0.4
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            radius: Math.min(theme.radius,6)
+            color: btn.primary ? win.accent : Qt.alpha(win.fg, btn.hovered ? 0.13 : btn.quiet ? 0 : 0.06)
+            border.width: btn.primary || btn.quiet ? 0 : 1
+            border.color: win.edge
+            opacity: btn.down ? 0.75 : 1
+        }
+        contentItem: Txt {
+            text: btn.text
+            font.weight: Font.DemiBold
+            color: btn.primary ? theme.accentForeground : win.fg
+            horizontalAlignment: Text.AlignHCenter
+        }
+    }
+    component Field: TextField {
+        id: field
+        implicitHeight: 39
+        topPadding: 4
+        bottomPadding: 4
+        leftPadding: 10
+        rightPadding: 10
+        font.pixelSize: 15
+        font.family: "monospace"
+        selectByMouse: true
+        color: win.fg
+        background: Rectangle {
+            color: win.color
+            radius: Math.min(4,theme.radius)
+            border.color: field.activeFocus ? win.accent : win.edge
+        }
+        onActiveFocusChanged: if (activeFocus) selectAll()
+    }
+    component NumberBox: Field {
+        Layout.fillWidth: true
+        onTextEdited: win.pending=true
+        onAccepted: win.apply()
+        Keys.onEscapePressed: { win.reset(); backend.clearMessage(); canvas.forceActiveFocus() }
+    }
+    component Panel: Popup {
+        modal: true
+        focus: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width-56,620)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle {color: win.surface; radius: theme.radius; border.color: win.edge}
+        Overlay.modal: Rectangle {color: "#97000000"}
+        contentItem.LayoutMirroring.enabled: win.rtl
+        contentItem.LayoutMirroring.childrenInherit: true
+    }
+    component Heading: Txt {font.pixelSize: 21; font.weight: Font.DemiBold}
+    component Hint: Txt {Layout.fillWidth: true; color: win.muted; wrapMode: Text.Wrap; elide: Text.ElideNone; font.pixelSize: 13}
+    component Rule: Rectangle {color: win.edge; Layout.fillWidth: true; implicitHeight: 1}
+    component Tag: Txt {font.pixelSize: 12; font.weight: Font.DemiBold; color: win.muted}
+    component Legend: RowLayout {
+        required property color ink
+        required property string caption
+        spacing: 6
+        Rectangle {implicitHeight: 9; implicitWidth: 9; color: parent.ink; radius: 2}
+        Txt {text: parent.caption; font.pixelSize: 13; color: win.muted}
+    }
+
+    Item {
+        anchors.fill: parent
+        LayoutMirroring.enabled: win.rtl
+        LayoutMirroring.childrenInherit: true
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 22
+                Layout.rightMargin: 22
+                Layout.preferredHeight: 70
+                spacing: 10
+                Image {source: "qrc:/wirebench.svg"; sourceSize: Qt.size(29,29)}
+                Txt {text: "Wirebench"; font.pixelSize: 19; font.bold: true}
+                Txt {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    text: (backend.dirty || win.pending ? "●   " : "")+(win.doc.file || "")
+                    color: win.muted
+                    elide: Text.ElideMiddle
+                }
+                ActionBtn {text: qsTr("Open"); onClicked: win.chooseFile()}
+                ActionBtn {text: qsTr("Undo"); quiet: true; horizontalPadding: 7; visible: win.loaded; enabled: backend.canUndo || win.pending; onClicked: win.undo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Undo")}
+                ActionBtn {text: qsTr("Redo"); quiet: true; horizontalPadding: 7; visible: win.loaded; enabled: backend.canRedo && !win.pending; onClicked: backend.redo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Redo")}
+                ActionBtn {text: qsTr("Pin names"); visible: win.loaded; onClicked: win.showPins()}
+                ActionBtn {text: qsTr("Review & export"); visible: win.loaded; primary: true; onClicked: win.showReview()}
+                ActionBtn {text: "?"; quiet: true; onClicked: help.open()}
+            }
+            Rule {}
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: !win.loaded && !win.reviewingHipot
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width-80,540)
+                    spacing: 18
+                    Image {source: "qrc:/wirebench.svg"; sourceSize: Qt.size(60,60); Layout.alignment: Qt.AlignHCenter}
+                    Heading {text: qsTr("Edit a learned program"); Layout.alignment: Qt.AlignHCenter; font.pixelSize: 27}
+                    Hint {text: qsTr("Edit a low-voltage Learn file or review a 4250 HiPot program offline."); font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter}
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: 12
+                        spacing: 14
+                        ActionBtn {text: qsTr("Open program"); primary: true; onClicked: backend.choose()}
+                        ActionBtn {text: qsTr("Try example"); onClicked: backend.example()}
+                    }
+                }
+            }
+            RowLayout {
+                id: highVoltage
+                objectName: "hipotReview"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: win.reviewingHipot
+                spacing: 0
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.margins: 24
+                    spacing: 14
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Heading {text: qsTr("Wire nets"); Layout.fillWidth: true}
+                        Tag {text: qsTr("%1 wires    /    %2 nets").arg(win.doc.wireCount || 0).arg(netList.count)}
+                    }
+                    Hint {text: qsTr("Each row groups the pins joined by WIRE instructions.")}
+                    Rule {}
+                    ListView {
+                        id: netList
+                        objectName: "hipotNets"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        keyNavigationEnabled: true
+                        focus: win.reviewingHipot
+                        model: win.doc.nets || []
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {}
+                        delegate: Rectangle {
+                            required property int index
+                            required property var modelData
+                            width: netList.width - 12
+                            height: Math.max(43,pinLine.implicitHeight + 20)
+                            radius: Math.min(4,theme.radius)
+                            color: ListView.isCurrentItem && netList.activeFocus ? Qt.alpha(win.blue,0.11)
+                                   : (index%2 ? win.surface : "transparent")
+                            Txt {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: win.teal
+                                font.family: "monospace"
+                                text: (parent.index+1).toString().padStart(2,"0")
+                            }
+                            Txt {
+                                id: pinLine
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 62
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                font.family: "monospace"
+                                elide: Text.ElideNone
+                                wrapMode: Text.Wrap
+                                text: parent.modelData.map(pin => win.labels[pin] ? pin+" ("+win.labels[pin]+")" : pin).join("    ·    ")
+                            }
+                            TapHandler { onTapped: { netList.currentIndex = parent.index; netList.forceActiveFocus() } }
+                        }
+                    }
+                    Rule {}
+                    Hint {text: qsTr("Wire limit %1    /    Shorts threshold %2").arg(win.doc.wireResistance || "").arg(win.doc.shortsResistance || "")}
+                }
+                Rectangle {Layout.fillHeight: true; implicitWidth: 1; color: win.edge}
+                Rectangle {
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: Math.min(410,win.width*0.42)
+                    color: win.surface
+                    Flickable {
+                        anchors.fill: parent
+                        clip: true
+                        contentWidth: width
+                        contentHeight: hvSettings.implicitHeight+48
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {}
+                        ColumnLayout {
+                            id: hvSettings
+                            x: 24; y: 24
+                            width: parent.width-48
+                            spacing: 14
+                            Tag {text: qsTr("4250    /    DC HiPot    /    Read only"); color: win.warning}
+                            Heading {text: qsTr("Program settings"); Layout.fillWidth: true}
+                            Rule {}
+                            Repeater {
+                                model: !win.reviewingHipot ? [] : [
+                                    [qsTr("Dielectric withstand"),win.doc.dwVoltage,win.doc.dwCurrent,win.doc.dwDwell],
+                                    [qsTr("Insulation resistance"),win.doc.irVoltage,win.doc.irResistance,win.doc.irTime]]
+                                delegate: ColumnLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 7
+                                    Txt {text: parent.modelData[0]; Layout.fillWidth: true; font.weight: Font.DemiBold}
+                                    Heading {text: parent.modelData[1]; color: win.blue; font.family: "monospace"; font.pixelSize: 25}
+                                    Txt {text: parent.modelData[2]+"    /    "+parent.modelData[3]; color: win.muted; font.family: "monospace"}
+                                    Rule {Layout.topMargin: 10}
+                                }
+                            }
+                            Repeater {
+                                model: [[qsTr("Wait for button"),win.doc.waitForButton],[qsTr("Safety switch"),win.doc.safetySwitch]]
+                                delegate: RowLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Txt {Layout.fillWidth: true; text: parent.modelData[0]}
+                                    Txt {
+                                        font.weight: Font.DemiBold
+                                        color: parent.modelData[1] ? win.fg : win.warning
+                                        text: parent.modelData[1] ? qsTr("On") : qsTr("Off")
+                                    }
+                                }
+                            }
+                            Rule {}
+                            Hint {
+                                color: win.warning
+                                text: qsTr("These settings come from the file. Wirebench cannot verify the fixture, safety interlock or actual voltage.")
+                            }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+                visible: win.loaded
+                ColumnLayout {
+                    Layout.fillHeight: true
+                    Layout.fillWidth: true
+                    Layout.margins: 24
+                    spacing: 14
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Heading {text: qsTr("Resistance matrix"); Layout.fillWidth: true}
+                        Tag {text: qsTr("%1 checks").arg(win.pairs.length)}
+                    }
+                    Hint {text: qsTr("J1 rows  ×  J2 columns     /     Expected resistance in Ω")}
+                    Flickable {
+                        id: canvas
+                        objectName: "canvas"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        LayoutMirroring.enabled: false
+                        LayoutMirroring.childrenInherit: true
+                        clip: true
+                        focus: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        readonly property int cw: Math.min(100,Math.max(42,Math.floor((width-6)/(win.cols.length+1))))
+                        readonly property int ch: Math.min(58,Math.max(27,Math.floor((height-6)/(win.rows.length+1))))
+                        contentWidth: (win.cols.length+1)*cw
+                        contentHeight: (win.rows.length+1)*ch
+                        ScrollBar.vertical: ScrollBar {}
+                        ScrollBar.horizontal: ScrollBar {}
+                        Keys.onLeftPressed: win.moveBy(0,-1)
+                        Keys.onRightPressed: win.moveBy(0,1)
+                        Keys.onUpPressed: win.moveBy(-1,0)
+                        Keys.onDownPressed: win.moveBy(1,0)
+                        Keys.onReturnPressed: expected.forceActiveFocus()
+                        Repeater {
+                            model: (win.rows.length+1)*(win.cols.length+1)
+                            delegate: Rectangle {
+                                id: tile
+                                required property int index
+                                readonly property int r: Math.floor(index/(win.cols.length+1))-1
+                                readonly property int c: index%(win.cols.length+1)-1
+                                readonly property bool header: r<0 || c<0
+                                readonly property string pin: (r<0 ? win.cols[c] : win.rows[r]) || ""
+                                readonly property var ix: header ? undefined : win.cellId(r,c)
+                                readonly property var entry: win.pairs[ix] || ({})
+                                readonly property bool active: ix===win.selected
+                                readonly property bool cross: win.rows[r]===win.pair.from || win.cols[c]===win.pair.to
+                                readonly property color ink: entry.kind==="continuity" ? win.teal : entry.kind==="resistance" ? win.blue : win.fg
+                                x: (c+1)*canvas.cw
+                                y: (r+1)*canvas.ch
+                                width: canvas.cw-3
+                                height: canvas.ch-3
+                                radius: Math.min(theme.radius,4)
+                                color: header ? (cross ? Qt.alpha(win.accent,0.22) : "transparent") :
+                                    active ? win.accent : Qt.alpha(ink,hover.hovered ? 0.33 : entry.kind==="open" ? (cross ? 0.115 : 0.044) : 0.17)
+                                border.width: !header && (entry.edited || hover.hovered) ? 1 : 0
+                                border.color: entry.edited ? win.warning : win.fg
+                                Txt {
+                                    anchors.fill: parent
+                                    anchors.margins: 1
+                                    font.pixelSize: tile.header ? 12 : tile.entry.kind==="open" ? 16 : 13
+                                    font.family: "monospace"
+                                    font.weight: tile.active || tile.header ? Font.Bold : Font.Medium
+                                    horizontalAlignment: Text.AlignHCenter
+                                    fontSizeMode: Text.Fit
+                                    minimumPixelSize: 9
+                                    color: tile.active ? theme.accentForeground : tile.header ? (tile.cross ? win.accent : win.muted) :
+                                            tile.entry.kind==="open" ? Qt.alpha(win.fg,0.4) : tile.ink
+                                    text: {
+                                        if (tile.header) return tile.pin==="" ? "Ω" : (win.labels[tile.pin] || "").length>7 ? tile.pin.slice(-2)+"*" : win.labels[tile.pin] || tile.pin.slice(-2)
+                                        if (tile.ix===undefined) return "—"
+                                        if (tile.entry.kind==="open") return "·"
+                                        const ohms=Number(tile.entry.expected)
+                                        const raw=ohms>=1000 ? (ohms/1000)+"k" : tile.entry.expected
+                                        return raw.length>6 ? tile.entry.expected.length<=6 ? tile.entry.expected : "≈"+ohms.toPrecision(2) : raw
+                                    }
+                                }
+                                HoverHandler {id: hover; cursorShape: tile.header || tile.ix!==undefined ? Qt.PointingHandCursor : Qt.ArrowCursor}
+                                TapHandler {onTapped: if (tile.header) win.showPins(); else win.selectPair(tile.ix)}
+                                ToolTip.visible: hover.hovered && tile.pin!==""
+                                ToolTip.delay: 280
+                                ToolTip.text: header ? pin+"  "+(win.labels[pin] || "") : ix===undefined ? qsTr("No check") :
+                                    win.pretty(entry.from)+" → "+win.pretty(entry.to)+"    "+entry.description
+                            }
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: implicitHeight
+                        spacing: 14
+                        Legend {ink: win.teal; caption: qsTr("%1 continuity").arg(win.doc.continuity || 0)}
+                        Legend {ink: win.blue; caption: qsTr("%1 resistance").arg(win.doc.resistance || 0)}
+                        Legend {ink: Qt.alpha(win.fg,0.35); caption: qsTr("%1 open").arg(win.doc.open || 0)}
+                        Legend {ink: win.warning; caption: qsTr("%1 edited").arg(win.doc.edited || 0)}
+                    }
+                }
+                Rectangle {Layout.fillHeight: true; implicitWidth: 1; color: win.edge}
+                Rectangle {
+                    Layout.preferredWidth: Math.max(289,Math.min(330,win.width*0.335))
+                    Layout.fillHeight: true
+                    color: win.surface
+                    ScrollView {
+                        id: inspector
+                        anchors.fill: parent
+                        clip: true
+                        contentWidth: availableWidth
+                        contentHeight: details.implicitHeight + 44
+                        ColumnLayout {
+                            id: details
+                            x: 22
+                            y: 22
+                            width: inspector.availableWidth-44
+                            spacing: 12
+                            RowLayout {
+                                Tag {text: qsTr("SELECTED PAIR"); Layout.fillWidth: true}
+                                ActionBtn {text: qsTr("Edit names"); quiet: true; horizontalPadding: 5; onClicked: win.showPins()}
+                            }
+                            Heading {Layout.fillWidth: true; text: (win.pair.from || "")+" → "+(win.pair.to || ""); font.family: "monospace"; font.pixelSize: 19}
+                            Hint {text: win.labels[win.pair.from] || win.labels[win.pair.to] ? win.pretty(win.pair.from)+" → "+win.pretty(win.pair.to) : qsTr("No signal names assigned"); color: win.muted}
+                            Rule {Layout.topMargin: 6; Layout.bottomMargin: 8}
+                            Txt {text: qsTr("Expected resistance (Ω)")}
+                            NumberBox {id: expected; objectName: "expected"}
+                            Hint {text: qsTr("Enter INF for an open above 680 kΩ.")}
+                            RowLayout {
+                                spacing: 12
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Txt {text: qsTr("Tolerance (%)"); Layout.fillWidth: true}
+                                    NumberBox {id: tolerance; objectName: "tolerance"}
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Txt {text: qsTr("Settle (s)"); Layout.fillWidth: true}
+                                    NumberBox {id: settle; objectName: "settle"}
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                ActionBtn {text: qsTr("Apply"); primary: true; Layout.fillWidth: true; enabled: win.pending; onClicked: win.apply()}
+                                ActionBtn {text: qsTr("Reset"); enabled: win.pending; onClicked: {win.reset(); backend.clearMessage()}}
+                            }
+                            Rule {Layout.topMargin: 8; Layout.bottomMargin: 8}
+                            Tag {text: qsTr("ORIGINAL CHECK")}
+                            Txt {Layout.fillWidth: true; text: win.pair.original || ""; font.family: "monospace"; font.pixelSize: 13}
+                            Hint {text: qsTr("The grid uses k for kilohms. A dot means open.")}
+                            Hint {Layout.topMargin: 6; text: qsTr("Use the arrow keys to select a pair. Press Enter to edit, then Enter again to apply.")}
+                            Item {implicitHeight: 42}
+                        }
+                    }
+                }
+            }
+            Rule {}
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 22
+                Layout.rightMargin: 22
+                Layout.minimumHeight: 44
+                spacing: 12
+                Txt {text: "●   "+qsTr("Offline"); color: win.teal; font.pixelSize: 13}
+                Txt {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    Layout.bottomMargin: 6
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideNone
+                    font.pixelSize: 13
+                    color: backend.message ? win.warning : win.muted
+                    text: backend.message || (win.loaded ? qsTr("%1 unnamed pins    /    %2 missing pairs").arg(win.doc.unnamed).arg(win.doc.missing) : win.reviewingHipot ? qsTr("HiPot review only. Editing and export are disabled.") : qsTr("Cirris 4200 / 4250    •    Low voltage"))
+                }
+                Txt {text: qsTr("F1   Shortcuts"); font.pixelSize: 13; color: win.muted}
+            }
+        }
+    }
+    // DIALOGS
+Panel {
+        id: pins
+        objectName: "pins"
+        width: Math.min(win.width-48,740)
+        height: Math.min(win.height-56,760)
+        closePolicy: Popup.NoAutoClose
+        function slotAt(i: int): var { return fields.itemAt(i) }
+        function populate() {
+            for (let i=0;i<fields.count;i++) {
+                let slot=pins.slotAt(i)
+                slot.value=win.labels[slot.pin] || ""
+            }
+        }
+        function fill() {
+            for (let i=0;i<fields.count;i++) {
+                let slot=pins.slotAt(i)
+                if (!slot.value.trim() && slot.pin) slot.value="PIN"+slot.pin.slice(-2)+(i%2===0 ? "-P" : "-S")
+            }
+        }
+        function save() {
+            let names={}
+            for (let i=0;i<fields.count;i++) {
+                let slot=pins.slotAt(i)
+                if (slot.pin) names[slot.pin]=slot.value
+            }
+            if (backend.updateNames(names)) pins.close()
+        }
+        function cancel() {backend.clearMessage(); pins.close()}
+        Shortcut {sequence: "Escape"; enabled: pins.opened; onActivated: pins.cancel()}
+        onOpened: {
+            const i=win.rows.indexOf(win.pair.from)*2
+            if (i>=0) pins.slotAt(i).focusField()
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            Heading {text: qsTr("Pin names")}
+            Hint {text: qsTr("Enter the signal on each side. Wirebench adds -P to J1 and -S to J2 for the report. Blank fields keep the bare pin.")}
+            RowLayout {
+                Layout.fillWidth: true
+                Tag {Layout.preferredWidth: 1; Layout.fillWidth: true; text: qsTr("J1   /   ROWS")}
+                Tag {Layout.preferredWidth: 1; Layout.fillWidth: true; text: qsTr("J2   /   COLUMNS")}
+            }
+            Flickable {
+                id: namesView
+                clip: true
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: width
+                contentHeight: namesGrid.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                Grid {
+                    id: namesGrid
+                    width: namesView.width-12
+                    columns: 2
+                    rowSpacing: 5
+                    columnSpacing: 24
+                    Repeater {
+                        id: fields
+                        model: Math.max(win.rows.length,win.cols.length)*2
+                        delegate: RowLayout {
+                            id: slot
+                            required property int index
+                            width: (namesGrid.width-24)/2
+                            height: 34
+                            readonly property string pin: (index%2===0 ? win.rows[Math.floor(index/2)] : win.cols[Math.floor(index/2)]) || ""
+                            property alias value: edit.text
+                            opacity: pin ? 1 : 0
+                            enabled: pin!==""
+                            function focusField() {edit.forceActiveFocus()}
+                            Txt {text: slot.pin; font.family: "monospace"; Layout.preferredWidth: 66; color: (slot.pin===win.pair.from || slot.pin===win.pair.to) ? win.teal : win.muted}
+                            Field {
+                                id: edit
+                                objectName: "pin-"+slot.pin
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 34
+                                onAccepted: {
+                                    const next=pins.slotAt(slot.index+1)
+                                    if (next) next.focusField()
+                                    else pins.save()
+                                }
+                                onActiveFocusChanged: if (activeFocus) {
+                                    selectAll()
+                                    namesView.contentY=Math.max(0,Math.min(slot.y,Math.max(namesView.contentY,slot.y+slot.height-namesView.height)))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Hint {visible: backend.message!==""; text: backend.message; color: win.warning}
+            RowLayout {
+                ActionBtn {text: qsTr("Fill blanks with PIN numbers"); onClicked: pins.fill()}
+                Item {Layout.fillWidth: true}
+                ActionBtn {text: qsTr("Cancel"); onClicked: pins.cancel()}
+                ActionBtn {objectName: "applyNames"; text: qsTr("Apply names"); primary: true; onClicked: pins.save()}
+            }
+        }
+    }
+    Panel {
+        id: review
+        objectName: "review"
+        width: Math.min(win.width-64,760)
+        height: Math.min(win.height-64,525)
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 15
+            Heading {text: qsTr("Review changes")}
+            Hint {text: qsTr("%1 checks    /    %2 changes since opening").arg(win.pairs.length).arg((win.doc.changes || []).length)}
+            Rule {}
+            ListView {
+                id: changes
+                clip: true
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                model: win.doc.changes || []
+                spacing: 6
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Txt {
+                    required property string modelData
+                    width: changes.width-15
+                    text: modelData
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideNone
+                    font.family: "monospace"
+                    font.pixelSize: 13
+                }
+                Hint {anchors.centerIn: parent; visible: changes.count===0; text: qsTr("No changes to the original program.")}
+            }
+            Rule {}
+            Hint {
+                color: win.warning
+                visible: !!win.doc.unnamed || !!win.doc.missing
+                text: qsTr("%1 unnamed pins and %2 missing pairs. Unnamed pins can leave gaps in the report.").arg(win.doc.unnamed || 0).arg(win.doc.missing || 0)
+            }
+            Hint {text: qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release.")}
+            RowLayout {
+                Item {Layout.fillWidth: true}
+                ActionBtn {text: qsTr("Back"); onClicked: review.close()}
+                ActionBtn {text: qsTr("Export copy"); primary: true; onClicked: {review.close(); backend.exportCopy()}}
+            }
+        }
+    }
+    Panel {
+        id: discard
+        objectName: "discard"
+        ColumnLayout {
+            spacing: 14
+            width: parent.width
+            Heading {text: qsTr("Discard unsaved changes?")}
+            Hint {text: qsTr("Your last export and the original file will stay intact.")}
+            RowLayout {
+                Item {Layout.fillWidth: true}
+                ActionBtn {text: qsTr("Keep editing"); primary: true; onClicked: discard.close()}
+                ActionBtn {text: qsTr("Discard"); onClicked: {
+                    discard.close()
+                    if (win.quitting) {win.forceQuit=true; win.close()}
+                    else backend.confirmOpen()
+                }}
+            }
+        }
+    }
+    Panel {
+        id: help
+        objectName: "help"
+        ColumnLayout {
+            width: parent.width
+            spacing: 11
+            Heading {text: qsTr("Keyboard shortcuts")}
+            Repeater {
+                model: [["Ctrl + O",qsTr("Open program")],["Ctrl + L",qsTr("Pin names")],
+                    ["← ↑ ↓ →",qsTr("Move between checks")],["Enter",qsTr("Edit or apply a check")],
+                    ["Esc",qsTr("Cancel field edits or close a dialog")],
+                    ["Ctrl + Z",qsTr("Undo")],["Ctrl + Shift + Z",qsTr("Redo")],
+                    ["Ctrl + S",qsTr("Review & export")],["F1 / Ctrl + ?",qsTr("Keyboard shortcuts")],
+                    ["Ctrl + W / Q",qsTr("Close window")]]
+                delegate: RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Txt {Layout.preferredWidth: 180; text: parent.modelData[0]; font.family: "monospace"; color: win.teal}
+                    Txt {Layout.fillWidth: true; text: parent.modelData[1]}
+                }
+            }
+            ActionBtn {text: qsTr("Close"); Layout.alignment: Qt.AlignRight; onClicked: help.close()}
+        }
+    }
+}

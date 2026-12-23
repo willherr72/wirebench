@@ -1,0 +1,48 @@
+#pragma once
+#include "program.h"
+#include "filepicker.h"
+
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantMap view READ view NOTIFY changed)
+    Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
+    Q_PROPERTY(QString message READ message NOTIFY messageChanged)
+  public:
+    explicit Backend(FilePicker *picker = nullptr);
+    QVariantMap view() const;
+    QString message() const { return notice; }
+    bool dirty() const { return !history.isEmpty() && current().bytes() != saved; }
+    bool canUndo() const { return pos > 0; }
+    bool canRedo() const { return pos + 1 < history.size(); }
+    const Program &current() const { return history.at(pos); }
+    enum class Mode { LowVoltage, HiPotReview, Auto };
+    bool load(const QString &path, Mode mode = Mode::LowVoltage);
+    bool save(const QString &path);
+    Q_INVOKABLE void choose();
+    Q_INVOKABLE void confirmOpen();
+    Q_INVOKABLE void example();
+    Q_INVOKABLE void exportCopy();
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+    Q_INVOKABLE bool updateNames(const QVariantMap &names);
+    Q_INVOKABLE bool updatePair(int i, QString expected, QString tolerance, QString settle);
+    Q_INVOKABLE void clearMessage() { report({}); }
+  signals:
+    void changed();
+    void loaded();
+    void messageChanged();
+    void discardRequested();
+
+  private:
+    bool report(const QString &msg);
+    bool apply(const Program &next);
+    void requestOpen(const QString &path);
+    FilePicker *chooser;
+    QString source, notice, pending;
+    QByteArray saved, exporting;
+    QVariantMap inspection;
+    QList<Program> history;
+    int pos = -1;
+};

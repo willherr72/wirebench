@@ -1,0 +1,7 @@
+/build/
+*.wb1
+*.wir
+/learned-program-*
+/bench-*.json
+/bench-*.txt
+__pycache__/

@@ -1,0 +1,143 @@
+-- Standalone Cirris prototype. LV only. Verify against a passive reference
+-- fixture before use. Never attach to a program that can perform HiPot.
+-- Keep the two points independent. Equal, nonnegative tags can join nets.
+cmpCoilRes = {}
+cmpCoilRes.description = "Measure Coil Resistance"
+cmpCoilRes.params = {
+    {"From point", "point", -1},
+    {"To point", "point", -1},
+    {"Resistance (ohms or INF)", "string", "10"},
+    {"Tolerance (%)", "number", 10},
+    {"Settle time (s)", "number", 0.03}
+}
+
+-- Command 5 changes the source while reporting the calibrated current.
+-- Search only with both points disconnected. Select the largest current
+-- below the same compliance limit as the station's coil measurement.
+function wbCoilRange(resistance)
+    local ceiling = 3.7 / (resistance + 572)
+    local range = 7
+    while range > 0 do
+        local current, err = LowLevelCmd(5, range)
+        if err ~= nil or current == nil or current <= 0 or current ~= current then
+            return nil
+        end
+        if current < ceiling then
+            return range
+        end
+        range = range - 1
+    end
+    return nil
+end
+
+function wbCoilReset()
+    local result, err = LowLevelCmd(9)
+    if err == nil and result == 1 then
+        return 1
+    end
+    return nil
+end
+
+function wbCoilRead(source, sink, range, settle)
+    local ok, err = LowLevelCmd(3, source, 1)
+    if err ~= nil or ok ~= 1 then return nil, "Source routing failed" end
+    ok, err = LowLevelCmd(1, sink, 1)
+    if err ~= nil or ok ~= 1 then return nil, "Sink routing failed" end
+    local current, currentErr = LowLevelCmd(5, range)
+    if currentErr ~= nil or current == nil or current <= 0 or current ~= current then
+        return nil, "Invalid measurement current"
+    end
+    Delay(settle)
+    local voltage, voltageErr = LowLevelCmd(6, source, sink)
+    if voltageErr ~= nil or voltage == nil or voltage ~= voltage or abs(voltage) > 5.5 then
+        return nil, "Voltage read failed"
+    end
+    return voltage / current
+end
+
+function wbCoilMeasure(source, sink, expected, percent, settle)
+    local limit = 680000
+    local open = expected == "INF" or expected == "#INF" or expected == "inf"
+    local target = tonumber(expected)
+    if source == nil or sink == nil or source == sink or percent == nil or
+       percent < 0 or percent > 100 or percent ~= percent or settle == nil or
+       settle < 0 or settle > 9999.9999 or settle ~= settle then
+        return nil, "Invalid coil parameters"
+    end
+    local maxRes = limit
+    if not open then
+        if target == nil or target < 0 or target > limit or target ~= target then
+            return nil, "Invalid expected resistance"
+        end
+        maxRes = target * (1 + percent / 100)
+    end
+    if wbCoilReset() == nil then return nil, "Initial reset failed" end
+    local range = wbCoilRange(maxRes)
+    if wbCoilReset() == nil then return nil, "Range reset failed" end
+    if range == nil then return nil, "No usable current range" end
+    local measured, problem
+    local done = nil
+    while done == nil do
+        measured, problem = wbCoilRead(source, sink, range, settle)
+        if wbCoilReset() == nil then return nil, "Measurement reset failed" end
+        if measured == nil then return nil, problem end
+        done = 1
+        if range > 1 and measured > maxRes then
+            local lower = wbCoilRange(measured)
+            if wbCoilReset() == nil then return nil, "Retry reset failed" end
+            if lower == nil then return nil, "No usable retry range" end
+            if lower < range then
+                range = lower
+                done = nil
+            end
+        end
+    end
+    if open then
+        if abs(measured) > limit then return measured end
+    elseif abs(measured) <= limit and measured >= target * (1 - percent / 100)
+           and measured <= maxRes then
+        return measured
+    end
+    return measured, format("Measured resistance: %g", measured)
+end
+
+-- Optional WBREAD.LUA companion. The Cirris shared components[] slots hold
+-- strings only (scripting manual p. 53). Never do serial I/O during a reading.
+function wbCoilPin(point)
+    if type(point) == "number" then
+        if GetPinLabel == nil then return "?" end
+        return GetPinLabel(point, 1) or "?"
+    end
+    return point or "?"
+end
+
+function wbCoilRecord(source, sink, expected, percent, settle, measured, problem)
+    if components == nil or components[1] ~= "WB1" then return end
+    local count = tonumber(components[2])
+    if count == nil or count >= 625 then
+        components[1] = "WB1_OVERFLOW"
+        return
+    end
+    local verdict = "PASS"
+    local value = ""
+    if measured == nil then
+        verdict = "ERROR"
+    else
+        value = format("%.17g", measured)
+        if problem ~= nil then verdict = "FAIL" end
+    end
+    local step = count + 1
+    local row = format("%i|%s|%s|%s|%.4f|%.4f|%s|%s|%s", step,
+        wbCoilPin(source), wbCoilPin(sink), expected or "?", percent or -1,
+        settle or -1, value, verdict, problem or "")
+    components[step + 2] = row
+    components[2] = format("%i", step)
+end
+
+function cmpCoilRes.test(source, sink, expected, percent, settle)
+    local measured, problem = wbCoilMeasure(source, sink, expected, percent, settle)
+    wbCoilRecord(source, sink, expected, percent, settle, measured, problem)
+    if measured == nil then return -1, problem end
+    if problem ~= nil then return measured, problem end
+    return measured
+end

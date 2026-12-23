@@ -1,0 +1,11 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="example.txt">../tests/example.txt</file>
+        <file>SKILL.md</file>
+        <file alias="wirebench.svg">../share/wirebench.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+        <file>i18n/ar.json</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Wirebench
+Name[da]=Wirebench
+Name[ar]=Wirebench
+Comment=Edit Learn programs for Cirris 4200 and 4250
+Comment[da]=Rediger Learn-programmer til Cirris 4200 og 4250
+Comment[ar]=تحرير برامج Learn لأجهزة Cirris 4200 و4250
+Exec=wirebench open %f
+Icon=wirebench
+Terminal=false
+Keywords=HiPot;Easy-Wire;Cirris;Ringout;Cable;
+Categories=Utility;Electronics;
+StartupWMClass=wirebench

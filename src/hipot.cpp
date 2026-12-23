@@ -18,7 +18,48 @@ bool same(const QString &a, const QString &b, const QStringList &units) {
     const auto value = quantity(a, units);
     return value != 0 && value == quantity(b, units) && a.section(' ', 1) == b.section(' ', 1);
 }
-} // namespace
+
+// Order matches the six numeric fields after "Standard Settings, DC".
+// Fixed editor units and limits from the 4200 Series manual §10.3.
+// Extended voltage options cannot be established from the file.
+struct Parameter {
+    QString key, header, unit;
+    int minimum, maximum;
+};
+const Parameter parameters[] = {
+    {"dwVoltage", "DW_VOLTAGE", "V", 50, 1500},
+    {"dwCurrent", "DW_CURRENT", "uA", 100, 1500},
+    {"dwDwell", "DW_DWELL", "ms", 10, 120000},
+    {"irVoltage", "IR_VOLTAGE", "V", 50, 1500},
+    {"irResistance", "IR_RESISTANCE", "MOhm", 5, 1000},
+    {"irTime", "IR_TESTTIME", "ms", 2, 120000},
+};
+
+// Convert only validated positive decimal quantities. Shift the decimal point
+// exactly, so a value just outside the accepted range cannot round into it.
+QString inEditorUnits(const QString &text) {
+    const auto unit = text.section(' ', 1);
+    const int shift = unit == "kV" || unit == "mA" || unit == "s" ? 3
+                      : unit == "Ohm" ? -6 : unit == "kOhm" ? -3 : 0;
+    QString digits = text.section(' ', 0, 0);
+    int point = digits.section('.', 0, 0).size() + shift;
+    digits.remove('.');
+    if (point <= 0) {
+        digits.prepend(QString(1 - point, '0'));
+        point = 1;
+    }
+    digits = digits.leftJustified(point, '0');
+    digits.insert(point, '.');
+    while (digits.endsWith('0')) digits.chop(1);
+    if (digits.endsWith('.')) digits.chop(1);
+    while (digits.startsWith('0') && digits.size() > 1 && digits.at(1) != '.') digits.remove(0, 1);
+    return digits;
+}
+
+bool inRange(const Parameter &param, const QString &value) {
+    const auto n = quantity(value + " " + param.unit, {param.unit});
+    return n >= param.minimum * 1000000000ULL && n <= param.maximum * 1000000000ULL;
+}
 
 QVariantMap inspectHipot(QByteArray bytes) {
     if (bytes.contains("\r\n")) {
@@ -126,7 +167,16 @@ QVariantMap inspectHipot(QByteArray bytes) {
         pins.sort();
         nets.append(pins);
     }
-    return {{"readOnly", true},
+    bool readOnly = false;
+    QVariantMap values;
+    for (int i = 0; i < int(std::size(parameters)); ++i) {
+        const auto &param = parameters[i];
+        const auto value = inEditorUnits(profile[i + 2]);
+        values[param.key] = value;
+        if (!inRange(param, value)) readOnly = true;
+    }
+    return {{"readOnly", readOnly},
+            {"settings", values},
             {"tester", "4250"},
             {"waveform", "DC"},
             {"dwVoltage", profile[2]},
@@ -142,4 +192,69 @@ QVariantMap inspectHipot(QByteArray bytes) {
             {"wireCount", count},
             {"nets", nets},
             {"labels", labels}};
+}
+} // namespace
+
+bool HipotProgram::parse(const QByteArray &bytes) {
+    const auto parsed = inspectHipot(bytes);
+    if (parsed.isEmpty()) return false;
+    data = bytes;
+    info = parsed;
+    return true;
+}
+
+QString HipotProgram::edit(const HipotProgram &original, const QVariantMap &values) {
+    if (original.readOnly() || readOnly())
+        return tr("This profile is outside the standard 4250 DC ranges and is read only.");
+    const auto baseline = original.info["settings"].toMap();
+    auto settings = info["settings"].toMap();
+    for (auto it = values.begin(); it != values.end(); ++it) {
+        if (!settings.contains(it.key())) return tr("Unknown HiPot setting %1.").arg(it.key());
+        settings[it.key()] = it.value().toString();
+    }
+
+    // Start from the original each time. Restoring a setting also restores its
+    // original units, precision and spacing in both places (e.g. 2 vs 2.0 ms).
+    const bool crlf = original.data.contains("\r\n");
+    auto lines = QString::fromLatin1(original.data).replace("\r\n", "\n").split('\n');
+    const int end = lines.indexOf("INSTRUCTIONS");
+    const int index = lines.indexOf("HIPOT_PARAMETERS") + 2;
+    auto profile = lines[index].split(',');
+    for (int i = 0; i < int(std::size(parameters)); ++i) {
+        const auto &p = parameters[i];
+        const auto requested = settings[p.key].toString();
+        if (!inRange(p, requested))
+            return tr("%1 must be a decimal from %2 to %3 %4.").arg(p.header).arg(p.minimum).arg(p.maximum).arg(p.unit);
+        const auto value = inEditorUnits(requested + " " + p.unit);
+        settings[p.key] = value;
+        if (value == baseline[p.key].toString()) continue;
+        const auto replacement = value + " " + p.unit;
+        const auto prefix = "    " + p.header + " , ";
+        for (int row = 0; row < end; ++row) {
+            if (!lines[row].startsWith(prefix)) continue;
+            const auto old = lines[row].mid(prefix.size()).trimmed();
+            lines[row].replace(lines[row].indexOf(old, prefix.size()), old.size(), replacement);
+            break;
+        }
+        auto &cell = profile[i + 2];
+        const auto old = cell.trimmed();
+        cell.replace(cell.indexOf(old), old.size(), replacement);
+    }
+    lines[index] = profile.join(',');
+    HipotProgram checked;
+    if (!checked.parse(lines.join(crlf ? "\r\n" : "\n").toLatin1()) || checked.readOnly() ||
+        checked.info["settings"].toMap() != settings)
+        return tr("The edited HiPot profile did not pass verification.");
+    *this = checked;
+    return {};
+}
+
+QStringList HipotProgram::changesFrom(const HipotProgram &original) const {
+    QStringList changes;
+    for (const auto &p : parameters) {
+        const auto before = original.info[p.key].toString();
+        const auto after = info[p.key].toString();
+        if (before != after) changes << p.header + "     " + before + "   →   " + after;
+    }
+    return changes;
 }

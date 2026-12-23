@@ -1,6 +1,6 @@
-# Wirebench
+# Wirebench for Cirris 4200 and 4250 cable testers
 
-Wirebench is a native Linux editor for low-voltage cable test programs. Open a Learn export, name the pins, adjust resistance, tolerance and settle time, then save a reviewed copy. The Qt desktop app works offline on Omarchy. It needs no Windows installation, Wine, virtual machine or tester.
+Wirebench is a native Linux editor for Cirris cable test programs. Edit low-voltage Learn exports for the Cirris 4200 and 4250, or adjust DC HiPot settings in a wire-only Cirris 4250 program. The Qt desktop app runs offline on Omarchy without a Windows installation, Wine, a virtual machine or a connected tester.
 
 ![Wirebench showing a synthetic resistance matrix](example.png)
 
@@ -9,10 +9,10 @@ Wirebench is a native Linux editor for low-voltage cable test programs. Open a L
 | Program | What Wirebench can do |
 | --- | --- |
 | J1/J2 HD-25 Learn text with `cmpCoilRes` steps | Edit pin names and per-pair values, review changes and export a copy |
-| 4250 DC HiPot text with `WIRE` steps and one matching Standard Settings profile | Review wire nets and test settings offline, read only |
+| 4250 DC HiPot text with `WIRE` steps and one matching Standard Settings profile | Review nets, edit six test settings and export a separate draft |
 | Other templates, including mixed components, AC HiPot and standalone `.wir` files | Unsupported in the editor |
 
-Wirebench is an independent project. Hardware functions are experimental and have only been tested with simulations. See [tester control and compatibility](HARDWARE.md) before opening a port.
+Wirebench is an independent project unaffiliated with Cirris. Hardware functions are experimental and have only been tested with simulations. See [tester control and compatibility](HARDWARE.md) before opening a port.
 
 ## Build and install
 
@@ -28,7 +28,7 @@ cmake --install build --prefix "$HOME/.local"
 
 Launch **Wirebench** from the app menu or run `build/wirebench` from the checkout. File dialogs use the desktop portal.
 
-## Edit a program
+## Edit a low-voltage program
 
 1. Open **Wirebench** from the app launcher and choose a Learn text file. **Try example** uses synthetic data for practicing edits.
 2. Click **Pin names**. Enter signal names such as `GND` on each connector. The editor adds `-P` for J1 and `-S` for J2 when absent. It updates all occurrences of the point in the component arguments and writes the ordered `CUSTOM_LABELS` block. It preserves physical pins and step identifiers.
@@ -46,11 +46,36 @@ The [example](tests/example.txt) contains synthetic data and a fictional compone
 
 Check the script, pin names, limits and complete set of pairs against your approved program and drawing. Confirm edited programs on the intended station with known good and known faulty samples before release.
 
-## Review a HiPot file
+## Edit a Cirris 4250 DC HiPot program
 
-Choose **Open** and select a supported 4250 DC wire-only program, or run `wirebench hipot FILE.txt --json`. Wirebench groups connected pins and shows dielectric withstand voltage, current and dwell, insulation resistance voltage, threshold and test time, and the file's wait-for-button and safety-switch flags. It rejects inconsistent profile values. These are settings recorded in a file. They cannot establish the state of physical safeguards.
+Choose **Try HiPot example** to practice on [synthetic data](tests/hipot-example.txt), or **Open** a supported 4250 wire-only Learn text file. The example values are for testing the editor only. Use the approved test specification for your assembly when editing a real program.
 
-HiPot review has no edit, export, upload or test-start action. Wirebench never converts a resistance matrix to a HiPot wirelist. See [high voltage](HARDWARE.md#high-voltage) for details.
+![Wirebench displaying the synthetic Cirris 4250 DC HiPot example](hipot.png)
+
+1. Review the connected pins and the wait-for-button and safety-switch values recorded in the file.
+2. Enter values in the units shown next to the fields. For example, an imported 1.00 kV appears as 1000 V. **Apply** records all six fields together as one undoable edit. **Reset** discards pending input.
+3. Select **Review & export** or press Ctrl+S. Check the old and new values and use **Export copy** to write a new text file. Wirebench updates the header and Standard Settings together and rechecks the result. The input file stays intact.
+
+The editor uses the standard DC ranges from the [Cirris 4200 Series User Manual](https://cirris.com/download/4200-series-user-manual/), sections 10.3.1 and 10.3.2. They describe the instrument's capabilities. Actual assembly limits, available hardware options and station acceptance need independent verification.
+
+| Field | CLI option | Units and range |
+| --- | --- | --- |
+| Dielectric withstand voltage | `--dw-voltage` | 50–1500 V |
+| Maximum leakage current | `--dw-current` | 100–1500 µA |
+| Dielectric withstand dwell | `--dw-dwell` | 10–120000 ms |
+| Insulation resistance voltage | `--ir-voltage` | 50–1500 V |
+| Minimum insulation resistance | `--ir-resistance` | 5–1000 MΩ |
+| Insulation resistance dwell | `--ir-time` | 2–120000 ms |
+
+The command line previews changes by default. Add `--output` to save a local copy. These commands exercise the synthetic example.
+
+```sh
+wirebench hipot tests/hipot-example.txt --json
+wirebench hipot tests/hipot-example.txt --ir-time 12
+wirebench hipot tests/hipot-example.txt --ir-time 12 --output example-draft.txt
+```
+
+Wirebench preserves the WIRE instructions, labels, wire and shorts limits, start behavior and safety-switch flags. It keeps recognized profiles outside the standard ranges read-only and rejects inconsistent settings. It cannot turn a coil matrix into a HiPot wirelist, upload a program, start HiPot or verify physical protections. See [high voltage](HARDWARE.md#high-voltage) before using an exported draft.
 
 ## Standalone testers
 

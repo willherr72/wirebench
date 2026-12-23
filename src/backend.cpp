@@ -1,5 +1,4 @@
 #include "backend.h"
-#include "hipot.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -15,7 +14,7 @@ Backend::Backend(FilePicker *picker) : chooser(picker) {
             report(tr("Choose a local text file."));
     });
     connect(picker, &FilePicker::exportSelected, this, [this](const QUrl &url) {
-        if (history.isEmpty() || exporting.isEmpty() || exporting != current().bytes()) {
+        if (history.isEmpty() || exporting.isEmpty() || exporting != documentBytes()) {
             report(tr("The program changed. Review it again before exporting."));
             return;
         }
@@ -37,6 +36,9 @@ void Backend::choose() {
 void Backend::example() {
     requestOpen(":/example.txt");
 }
+void Backend::hipotExample() {
+    requestOpen(":/hipot-example.txt");
+}
 void Backend::requestOpen(const QString &path) {
     pending = path;
     if (dirty())
@@ -55,44 +57,53 @@ bool Backend::load(const QString &path, Mode mode) {
     const auto bytes = file.read(1024 * 1024);
     if (!file.atEnd() || file.error() != QFile::NoError)
         return report(tr("Cannot read this file in full. The limit is 1 MiB."));
-    Program program;
-    QVariantMap info;
-    if (mode != Mode::LowVoltage && bytes.contains("HIPOTASSEMBLY , On")) info = inspectHipot(bytes);
-    if (info.isEmpty()) {
-        if (mode == Mode::HiPotReview || (mode == Mode::Auto && bytes.contains("HIPOTASSEMBLY , On")))
+    Document next;
+    if (mode == Mode::HiPot || (mode == Mode::Auto && bytes.contains("HIPOTASSEMBLY , On"))) {
+        if (!next.emplace<HipotProgram>().parse(bytes))
             return report(tr("Expected a wire-only 4250 DC HiPot program with matching settings."));
-        if (auto error = program.parse(bytes); !error.isEmpty()) return report(error);
+    } else if (const auto error = std::get<Program>(next).parse(bytes); !error.isEmpty()) {
+        return report(error);
     }
     source = path;
-    inspection = info;
     saved = bytes;
     exporting.clear();
-    history.clear();
-    if (inspection.isEmpty()) history.append(program);
-    else inspection["file"] = QFileInfo(path).fileName();
-    pos = history.isEmpty() ? -1 : 0;
+    history = {next};
+    pos = 0;
     clearMessage();
     emit changed();
     emit loaded();
     return true;
 }
+bool Backend::canExport() const {
+    return !history.isEmpty() && (!isHipot() || !std::get<HipotProgram>(history.at(pos)).readOnly());
+}
+QByteArray Backend::documentBytes() const {
+    return std::visit([](const auto &p) { return p.bytes(); }, history.at(pos));
+}
 void Backend::exportCopy() {
-    if (!chooser || history.isEmpty()) return;
+    if (!chooser || !canExport()) return;
     QFileInfo file(source);
     QDir dir = source.startsWith(":/") ? QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation))
                                        : file.absoluteDir();
-    exporting = current().bytes();
+    exporting = documentBytes();
     chooser->exportProgram(QUrl::fromLocalFile(dir.filePath(file.completeBaseName() + "-edited.txt")));
 }
 bool Backend::save(const QString &path) {
     if (history.isEmpty()) return report(tr("Open a program first."));
+    if (!canExport()) return report(tr("This profile is outside the standard 4250 DC ranges and is read only."));
     QFileInfo info(path);
     if (info.exists() || info.isSymLink())
         return report(tr("Choose a new filename. Wirebench keeps existing files intact."));
     if (info.suffix().compare("txt", Qt::CaseInsensitive)) return report(tr("Use a .txt filename."));
-    const auto data = current().bytes();
-    Program check;
-    if (auto e = check.parse(data); !e.isEmpty()) return report(e);
+    const auto data = documentBytes();
+    if (isHipot()) {
+        HipotProgram check;
+        if (!check.parse(data) || check.readOnly() || check.view() != std::get<HipotProgram>(history.at(pos)).view())
+            return report(tr("The edited HiPot profile did not pass verification."));
+    } else {
+        Program check;
+        if (auto e = check.parse(data); !e.isEmpty()) return report(e);
+    }
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
@@ -104,8 +115,18 @@ bool Backend::save(const QString &path) {
 }
 bool Backend::apply(const Program &next) {
     if (auto e = next.validate(); !e.isEmpty()) return report(e);
+    return record(next);
+}
+bool Backend::updateHipot(const QVariantMap &settings) {
+    if (!isHipot()) return report(tr("Open a wire-only 4250 DC HiPot file first."));
+    auto next = std::get<HipotProgram>(history.at(pos));
+    const auto error = next.edit(std::get<HipotProgram>(history.first()), settings);
+    if (!error.isEmpty()) return report(error);
+    return record(next);
+}
+bool Backend::record(const Document &next) {
     clearMessage();
-    if (current().bytes() == next.bytes()) return true;
+    if (documentBytes() == std::visit([](const auto &p) { return p.bytes(); }, next)) return true;
     history.resize(pos + 1);
     history.append(next);
     ++pos;
@@ -113,7 +134,7 @@ bool Backend::apply(const Program &next) {
     return true;
 }
 bool Backend::updateNames(const QVariantMap &names) {
-    if (history.isEmpty()) return false;
+    if (history.isEmpty() || isHipot()) return false;
     Program next = current();
     for (auto it = names.cbegin(); it != names.cend(); ++it) {
         const auto pin = it.key();
@@ -130,7 +151,7 @@ bool Backend::updateNames(const QVariantMap &names) {
     return apply(next);
 }
 bool Backend::updatePair(int i, QString expected, QString tolerance, QString settle) {
-    if (history.isEmpty() || i < 0 || i >= current().checks.size()) return report(tr("Select an existing pair."));
+    if (history.isEmpty() || isHipot() || i < 0 || i >= current().checks.size()) return report(tr("Select an existing pair."));
     Program next = current();
     auto &c = next.checks[i];
     c.expected = expected.trimmed().toUpper();
@@ -154,8 +175,15 @@ void Backend::redo() {
 }
 
 QVariantMap Backend::view() const {
-    if (history.isEmpty()) return inspection;
-    const auto &p = current(), &base = history.first();
+    if (history.isEmpty()) return {};
+    if (isHipot()) {
+        const auto &p = std::get<HipotProgram>(history.at(pos));
+        auto info = p.view();
+        info["file"] = QFileInfo(source).fileName();
+        info["changes"] = p.changesFrom(std::get<HipotProgram>(history.first()));
+        return info;
+    }
+    const auto &p = current(), &base = std::get<Program>(history.first());
     QVariantList pairs;
     QVariantMap ids, labels;
     QStringList changes;

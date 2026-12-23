@@ -1,6 +1,8 @@
 #pragma once
 #include "program.h"
+#include "hipot.h"
 #include "filepicker.h"
+#include <variant>
 
 class Backend : public QObject {
     Q_OBJECT
@@ -13,17 +15,19 @@ class Backend : public QObject {
     explicit Backend(FilePicker *picker = nullptr);
     QVariantMap view() const;
     QString message() const { return notice; }
-    bool dirty() const { return !history.isEmpty() && current().bytes() != saved; }
+    bool dirty() const { return !history.isEmpty() && documentBytes() != saved; }
     bool canUndo() const { return pos > 0; }
     bool canRedo() const { return pos + 1 < history.size(); }
-    const Program &current() const { return history.at(pos); }
-    enum class Mode { LowVoltage, HiPotReview, Auto };
+    const Program &current() const { return std::get<Program>(history.at(pos)); }
+    enum class Mode { LowVoltage, HiPot, Auto };
     bool load(const QString &path, Mode mode = Mode::LowVoltage);
     bool save(const QString &path);
     Q_INVOKABLE void choose();
     Q_INVOKABLE void confirmOpen();
     Q_INVOKABLE void example();
+    Q_INVOKABLE void hipotExample();
     Q_INVOKABLE void exportCopy();
+    Q_INVOKABLE bool updateHipot(const QVariantMap &settings);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool updateNames(const QVariantMap &names);
@@ -42,7 +46,11 @@ class Backend : public QObject {
     FilePicker *chooser;
     QString source, notice, pending;
     QByteArray saved, exporting;
-    QVariantMap inspection;
-    QList<Program> history;
+    using Document = std::variant<Program, HipotProgram>;
+    bool isHipot() const { return !history.isEmpty() && std::holds_alternative<HipotProgram>(history.at(pos)); }
+    bool canExport() const;
+    QByteArray documentBytes() const;
+    bool record(const Document &next);
+    QList<Document> history;
     int pos = -1;
 };

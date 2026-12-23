@@ -13,7 +13,8 @@ int cli(QStringList args) {
     const QString usage = "wirebench [open] [FILE]\nwirebench check FILE [--json]\n"
                           "wirebench export INPUT OUTPUT [--name PIN=SIGNAL] [--pair "
                           "J1-001,J2-001,OHMS|INF,PERCENT,SECONDS] [--json]\n"
-                          "wirebench hipot FILE [--json]  (offline review only)\n"
+                          "wirebench hipot INPUT [--output NEW.txt] [--dw-voltage V] [--dw-current uA] "
+                          "[--dw-dwell ms] [--ir-voltage V] [--ir-resistance MOhm] [--ir-time ms] [--json]\n"
                           "wirebench ctl --help\n"
                           "wirebench skill install [--json]\n";
     auto fail = [&](const QString &s) {
@@ -40,13 +41,31 @@ int cli(QStringList args) {
         out << (json ? "{\"installed\":true}" : path) << '\n';
         return 0;
     }
-    if (args.size() == 2 && args[0] == "hipot") {
+    if (args.size() >= 2 && args[0] == "hipot") {
         Backend b;
-        if (!b.load(args[1], Backend::Mode::HiPotReview)) return fail(b.message());
-        const auto v = b.view();
+        if (!b.load(args[1], Backend::Mode::HiPot)) return fail(b.message());
+        const QMap<QString, QString> options = {
+            {"--dw-voltage", "dwVoltage"}, {"--dw-current", "dwCurrent"}, {"--dw-dwell", "dwDwell"},
+            {"--ir-voltage", "irVoltage"}, {"--ir-resistance", "irResistance"}, {"--ir-time", "irTime"}};
+        QString output;
+        QVariantMap edits;
+        for (int i = 2; i < args.size(); i += 2) {
+            if (i + 1 >= args.size() || args[i+1].isEmpty() || args[i+1].startsWith("--")) return fail(usage);
+            if (args[i] == "--output" && output.isEmpty()) {
+                output = args[i+1];
+            } else {
+                const auto key = options.value(args[i]);
+                if (key.isEmpty() || edits.contains(key)) return fail(usage);
+                edits[key] = args[i+1];
+            }
+        }
+        if (!edits.isEmpty() && !b.updateHipot(edits)) return fail(b.message());
+        if (!output.isEmpty() && !b.save(output)) return fail(b.message());
+        auto v = b.view();
+        if (!output.isEmpty()) v["output"] = output;
         if (json) out << QJsonDocument::fromVariant(v).toJson(QJsonDocument::Compact) << '\n';
         else {
-            out << "4250 DC HiPot    Read-only file review. Hardware protections unverified.\n"
+            out << "Cirris 4250 DC HiPot    Offline. Hardware protections unverified.\n"
                 << "Dielectric withstand    " << v["dwVoltage"].toString() << "    "
                 << v["dwCurrent"].toString() << "    " << v["dwDwell"].toString() << '\n'
                 << "Insulation resistance  " << v["irVoltage"].toString() << "    "
@@ -55,6 +74,10 @@ int cli(QStringList args) {
                 << "    Safety switch    " << (v["safetySwitch"].toBool() ? "On" : "Off") << '\n'
                 << "WIRE instructions    " << v["wireCount"].toInt() << "    Nets    " << v["nets"].toList().size() << '\n';
             for (const auto &net : v["nets"].toList()) out << "  " << net.toStringList().join("   ") << '\n';
+            for (const auto &change : v["changes"].toStringList()) out << change << '\n';
+            if (v["readOnly"].toBool()) out << "Outside standard 4250 DC ranges. Read only.\n";
+            else if (!output.isEmpty()) out << b.message() << '\n';
+            else if (!edits.isEmpty()) out << "Preview only. No file written.\n";
         }
         return 0;
     }

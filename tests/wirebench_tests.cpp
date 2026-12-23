@@ -24,21 +24,10 @@ bool write(const QString &path, const QByteArray &contents) {
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
 }
 
-// Synthetic parsing fixture with an example-only script path. Never sent to hardware.
-QByteArray reviewFixture() {
-    auto data = Program::example();
-    const auto first = data.indexOf("    CUSTOMCOMPONENT,");
-    const auto end = data.indexOf("END\n\nHIPOT_PARAMETERS");
-    data.replace(first, end - first,
-                 "    WIRE,   J1-001,  J2-001, 5.0 Ohm\n"
-                 "    WIRE,   J1-002,  J2-001, 5.0 Ohm\n"
-                 "    WIRE,   J1-025,  J2-025, 5.0 Ohm\n");
-    data.replace("HIPOTASSEMBLY , Off","HIPOTASSEMBLY , On").replace("LV_MODE , 2","LV_MODE , 0");
-    data.replace("    DW_VOLTAGE , 0 mV","    DW_VOLTAGE , 200 V");
-    data.replace("    IR_VOLTAGE , 0 mV","    IR_VOLTAGE , 150 V");
-    data.replace("  0 mV,  100 uA","  200 V,  100 uA").replace("  0 mV,  5.00 MOhm","  150 V,  5.00 MOhm");
-    data.replace("CUSTOM_LABELS\nBEGIN\n","CUSTOM_LABELS\nBEGIN\n     J1-002, POWER-P\n");
-    return data;
+QByteArray hipotExample() {
+    QFile f(":/hipot-example.txt");
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    return f.readAll();
 }
 
 int lines(const QString &path) {
@@ -218,13 +207,13 @@ private slots:
         QTemporaryDir dir;
         Backend b;
         const auto path = dir.filePath("cable.txt");
-        const auto sample = reviewFixture();
+        const auto sample = hipotExample();
         for (const auto &bytes : {sample,QByteArray(sample).replace("\n","\r\n")}) {
             QVERIFY(write(path,bytes));
             QVERIFY(!b.load(path));
             QVERIFY(b.load(path,Backend::Mode::Auto));
             auto info = b.view();
-            QVERIFY(info["readOnly"].toBool());
+            QVERIFY(!info["readOnly"].toBool());
             QCOMPARE(info["wireCount"].toInt(),3);
             QCOMPARE(info["nets"].toList().size(),2);
             QCOMPARE(info["nets"].toList().first().toStringList(),QStringList({"J1-001","J1-002","J2-001"}));
@@ -232,11 +221,13 @@ private slots:
             QCOMPARE(info["dwVoltage"].toString(),QString("200 V"));
             QCOMPARE(info["irVoltage"].toString(),QString("150 V"));
             QVERIFY(info["waitForButton"].toBool());
-            QVERIFY(!info["safetySwitch"].toBool());
+            QVERIFY(info["safetySwitch"].toBool());
             QVERIFY(!b.updatePair(0,"5","20","0.01"));
             QVERIFY(!b.updateNames({{"J1-001","PIN"}}));
-            QVERIFY(!b.save(dir.filePath("output.txt")));
-            QVERIFY(!QFile::exists(dir.filePath("output.txt")));
+            QVERIFY(!b.updateHipot({{"waitForButton",false}}));
+            QVERIFY(!b.updateHipot({{"safetySwitch",false}}));
+            QVERIFY(!b.updateHipot({{"dwCurrent","200"},{"irVoltage","10"}}));
+            QCOMPARE(b.view(),info);
             QVERIFY(!b.dirty() && !b.canUndo() && !b.canRedo());
         }
         const QByteArray wire = "    WIRE,   J1-001,  J2-001, 5.0 Ohm\n";
@@ -250,11 +241,65 @@ private slots:
                              QByteArray(sample).replace("WIRE,","CUSTOMCOMPONENT,"),
                              QByteArray(sample).replace("J1-025","J1-026"),sample+"EXTRA\n",Program::example()}) {
             QVERIFY(write(path,bad));
-            QVERIFY(!b.load(path,Backend::Mode::HiPotReview));
+            QVERIFY(!b.load(path,Backend::Mode::HiPot));
         }
         b.example();
         QVERIFY(!b.view().contains("readOnly"));
         QCOMPARE(b.current().checks.size(),169);
+    }
+
+    void editHipotAndReopen() {
+        QTemporaryDir dir;
+        Backend b;
+        const auto path = dir.filePath("cable.txt");
+        const auto original = hipotExample().replace("200 V","0.20 kV").replace("\n","\r\n");
+        QVERIFY(write(path,original));
+        QVERIFY(b.load(path,Backend::Mode::Auto));
+        const auto originalView = b.view();
+        QVERIFY(b.updateHipot({{"dwVoltage","200.000"}}));
+        QVERIFY(!b.dirty() && !b.canUndo());
+        QVERIFY(b.updateHipot({{"dwVoltage","260"},{"irTime","8.5"}}));
+        QVERIFY(b.canUndo() && b.dirty());
+        QCOMPARE(b.view()["changes"].toStringList().size(),2);
+        QVERIFY(!b.updateHipot({{"irTime","5\n    HIPOT_WAITFORBUTTON , Off"}}));
+        QVERIFY(!b.updateHipot({{"irTime","6,  0"}}));
+        QVERIFY(!b.updateHipot({{"frequency","AC"}}));
+        QVERIFY(!b.updateHipot({{"irTime",""}}));
+        QCOMPARE(b.view()["irTime"].toString(),QString("8.5 ms"));
+        b.undo();
+        QCOMPARE(b.view(),originalView);
+        QVERIFY(!b.dirty() && b.canRedo());
+        b.redo();
+        QVERIFY(!b.save(path));
+        const auto out = dir.filePath("draft.txt");
+        QVERIFY(b.save(out));
+        QVERIFY(!b.dirty());
+        QFile f(out);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QByteArray expected = original;
+        expected.replace("0.20 kV","260 V").replace("IR_TESTTIME , 2 ms","IR_TESTTIME , 8.5 ms")
+                .replace("  2.0 ms,  FALSE","  8.5 ms,  FALSE");
+        QCOMPARE(f.readAll(),expected);
+        Backend reopened;
+        QVERIFY(reopened.load(out,Backend::Mode::HiPot));
+        QCOMPARE(reopened.view()["settings"],b.view()["settings"]);
+        QCOMPARE(reopened.view()["nets"],originalView["nets"]);
+        b.undo();
+        QVERIFY(b.dirty());
+        b.redo();
+        QVERIFY(!b.dirty());
+        QVERIFY(b.updateHipot({{"dwVoltage","200"},{"irTime","2"}}));
+        QVERIFY(b.view()["changes"].toStringList().isEmpty());
+        const auto restored = dir.filePath("restored.txt");
+        QVERIFY(b.save(restored));
+        QFile restoredFile(restored);
+        QVERIFY(restoredFile.open(QIODevice::ReadOnly));
+        QCOMPARE(restoredFile.readAll(),original);
+        b.example();
+        QVERIFY(!b.updateHipot({{"irVoltage","500"}}));
+        QVERIFY(!b.dirty());
+        b.hipotExample();
+        QCOMPARE(b.view()["dwVoltage"],QString("200 V"));
     }
 
     void editAndReload() {
@@ -358,6 +403,29 @@ private slots:
         QVERIFY(b.load(picker.suggestion.toLocalFile()));
         QCOMPARE(b.current().checks[3].expected,QString("650"));
         QVERIFY(b.load(path));
+        QCOMPARE(b.current().bytes(),Program::example());
+
+        const auto hvPath = dir.filePath("hipot.txt");
+        QVERIFY(write(hvPath,hipotExample()));
+        emit picker.openSelected(QUrl::fromLocalFile(hvPath));
+        QVERIFY(b.updateHipot({{"irResistance","8"}}));
+        b.exportCopy();
+        QCOMPARE(picker.suggestion.toLocalFile(),dir.filePath("hipot-edited.txt"));
+        QVERIFY(b.updateHipot({{"dwDwell","40"}}));
+        emit picker.exportSelected(picker.suggestion);
+        QVERIFY(!QFileInfo::exists(picker.suggestion.toLocalFile()));
+        QVERIFY(b.dirty());
+        b.exportCopy();
+        emit picker.exportSelected(picker.suggestion);
+        QVERIFY(!b.dirty());
+        QVERIFY(b.load(picker.suggestion.toLocalFile(),Backend::Mode::HiPot));
+        QCOMPARE(b.view()["irResistance"].toString(),QString("8 MOhm"));
+        QCOMPARE(b.view()["dwDwell"].toString(),QString("40 ms"));
+        QVERIFY(b.updateHipot({{"dwCurrent","110"}}));
+        emit picker.openSelected(QUrl::fromLocalFile(path));
+        QCOMPARE(discard.count(),2);
+        QVERIFY(b.dirty());
+        b.confirmOpen();
         QCOMPARE(b.current().bytes(),Program::example());
     }
 
@@ -574,7 +642,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(window));
 
         const auto path = dir.filePath("review.txt");
-        QVERIFY(write(path,reviewFixture()));
+        QVERIFY(write(path,hipotExample()));
         QVERIFY(backend.load(path,Backend::Mode::Auto));
         auto *hv = item(window->contentItem(),"hipotReview");
         QVERIFY(hv);
@@ -583,7 +651,35 @@ private slots:
         QVERIFY(nets);
         QTRY_COMPARE(nets->property("count").toInt(),2);
         QTest::keyClick(window,Qt::Key_S,Qt::ControlModifier);
-        QVERIFY(!window->findChild<QObject *>("review")->property("visible").toBool());
+        auto *review = window->findChild<QObject *>("review");
+        QVERIFY(review);
+        QTRY_VERIFY(review->property("opened").toBool());
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(!review->property("visible").toBool());
+        auto *voltage = item(hv,"dwVoltage");
+        QVERIFY(voltage);
+        QTRY_COMPARE(voltage->property("text").toString(),QString("200"));
+        voltage->forceActiveFocus();
+        QTest::keyClick(window,Qt::Key_A,Qt::ControlModifier);
+        QTest::keyClick(window,Qt::Key_1);
+        QTest::keyClick(window,Qt::Key_S,Qt::ControlModifier);
+        QVERIFY(!review->property("visible").toBool());
+        QVERIFY(!backend.dirty());
+        QVERIFY(!backend.message().isEmpty());
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_COMPARE(voltage->property("text").toString(),QString("200"));
+        voltage->forceActiveFocus();
+        QTest::keyClick(window,Qt::Key_A,Qt::ControlModifier);
+        for (auto key : {Qt::Key_2,Qt::Key_5,Qt::Key_0}) QTest::keyClick(window,key);
+        QTest::keyClick(window,Qt::Key_S,Qt::ControlModifier);
+        QTRY_VERIFY(review->property("opened").toBool());
+        QCOMPARE(backend.view()["dwVoltage"].toString(),QString("250 V"));
+        QCOMPARE(backend.view()["changes"].toStringList().size(),1);
+        QTest::keyClick(window,Qt::Key_Escape);
+        QTRY_VERIFY(!review->property("visible").toBool());
+        QTest::keyClick(window,Qt::Key_Z,Qt::ControlModifier);
+        QTRY_VERIFY(!backend.dirty());
+        QTRY_COMPARE(voltage->property("text").toString(),QString("200"));
         backend.example();
         QTRY_VERIFY(!hv->isVisible());
         QTRY_VERIFY(item(window->contentItem(),"expected"));

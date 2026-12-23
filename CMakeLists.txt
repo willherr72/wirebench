@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(wirebench VERSION 0.4.0 LANGUAGES CXX)
+project(wirebench VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,6 +34,8 @@ set_tests_properties(wirebench_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offs
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+  add_test(NAME hipot COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/hipot.py
+           $<TARGET_FILE:wirebench> ${CMAKE_CURRENT_SOURCE_DIR}/tests/hipot-example.txt)
   add_test(NAME ctl COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/ctl.py $<TARGET_FILE:wirebench>)
   find_program(LUA51 lua5.1)
   if(LUA51)

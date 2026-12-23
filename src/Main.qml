@@ -32,7 +32,10 @@ ApplicationWindow {
     readonly property var cols: doc.columns || []
     readonly property var labels: doc.labels || ({})
     readonly property bool loaded: pairs.length > 0
-    readonly property bool reviewingHipot: doc.readOnly === true
+    readonly property bool hipot: doc.waveform === "DC"
+    readonly property bool compact: height < 690
+    readonly property bool editable: loaded || (hipot && !doc.readOnly)
+    readonly property var hvInputs: [dwVoltage,dwCurrent,dwDwell,irVoltage,irResistance,irTime]
     property int selected: 0
     readonly property var pair: pairs[selected] || ({})
     property bool forceQuit: false
@@ -44,10 +47,21 @@ ApplicationWindow {
         expected.text = pair.expected || ""
         tolerance.text = pair.tolerance || ""
         settle.text = pair.settle || ""
+        if (hipot) {
+            for (const row of hvInputs) row.value = doc.settings[row.key]
+        }
         pending = false
     }
     function apply() {
         if (!pending) return true
+        if (hipot) {
+            let fields = {}
+            for (const row of hvInputs) fields[row.key] = row.value
+            if (!backend.updateHipot(fields)) return false
+            reset()
+            netList.forceActiveFocus()
+            return true
+        }
         if (!backend.updatePair(selected,expected.text,tolerance.text,settle.text)) return false
         reset()
         canvas.forceActiveFocus()
@@ -73,9 +87,10 @@ ApplicationWindow {
         review.open()
     }
     function undo() {
-        if (pending) reset()
+        if (pending) { reset(); backend.clearMessage() }
         else backend.undo()
-        canvas.forceActiveFocus()
+        if (hipot) netList.forceActiveFocus()
+        else canvas.forceActiveFocus()
     }
     function chooseFile() { if (apply()) backend.choose() }
     function pretty(pin) {return (labels[pin] || pin || "")}
@@ -105,7 +120,8 @@ ApplicationWindow {
             canvas.contentY=0
             win.reset()
             netList.contentY=0
-            if (win.reviewingHipot) netList.forceActiveFocus()
+            hvScroll.contentY=0
+            if (win.hipot) netList.forceActiveFocus()
             else canvas.forceActiveFocus()
         }
         function onDiscardRequested() { win.quitting=false; discard.open() }
@@ -121,9 +137,9 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "Ctrl+O"; enabled: !win.blocked; onActivated: win.chooseFile() }
-    Shortcut { sequence: "Ctrl+S"; enabled: win.loaded && !win.blocked; onActivated: win.showReview() }
+    Shortcut { sequence: "Ctrl+S"; enabled: win.editable && !win.blocked; onActivated: win.showReview() }
     Shortcut { sequence: "Ctrl+L"; enabled: win.loaded && !win.blocked; onActivated: win.showPins() }
-    Shortcut { sequence: "Ctrl+Z"; enabled: !win.blocked && !expected.activeFocus && !tolerance.activeFocus && !settle.activeFocus; onActivated: win.undo() }
+    Shortcut { sequence: "Ctrl+Z"; enabled: !win.blocked && !(win.hipot && win.pending && hvScroll.activeFocus) && !expected.activeFocus && !tolerance.activeFocus && !settle.activeFocus; onActivated: win.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: !win.blocked && !win.pending; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+Q"; enabled: !win.blocked; onActivated: win.close() }
     Shortcut { sequence: "Ctrl+W"; enabled: !win.blocked; onActivated: win.close() }
@@ -186,6 +202,44 @@ ApplicationWindow {
         onAccepted: win.apply()
         Keys.onEscapePressed: { win.reset(); backend.clearMessage(); canvas.forceActiveFocus() }
     }
+    component HipotField: RowLayout {
+        id: entry
+        required property string key
+        required property string caption
+        required property string unit
+        property alias value: input.text
+        Layout.fillWidth: true
+        spacing: 10
+        Txt {
+            text: entry.caption
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+        }
+        Field {
+            id: input
+            objectName: entry.key
+            implicitHeight: win.compact ? 33 : 39
+            Accessible.name: entry.caption + " " + entry.unit
+            Layout.preferredWidth: 112
+            Layout.minimumWidth: 84
+            horizontalAlignment: TextInput.AlignRight
+            readOnly: !win.editable
+            activeFocusOnTab: !readOnly
+            onTextEdited: win.pending=true
+            onAccepted: win.apply()
+            Keys.onEscapePressed: { win.reset(); backend.clearMessage(); netList.forceActiveFocus() }
+            onActiveFocusChanged: {
+                if (!activeFocus) return
+                selectAll()
+                const y = mapToItem(hvScroll.contentItem,0,0).y
+                if (y < hvScroll.contentY) hvScroll.contentY = y
+                if (y+height > hvScroll.contentY+hvScroll.height)
+                    hvScroll.contentY = y+height-hvScroll.height
+            }
+        }
+        Txt {Layout.preferredWidth: 32; color: win.muted; text: entry.unit}
+    }
     component Panel: Popup {
         modal: true
         focus: true
@@ -233,30 +287,31 @@ ApplicationWindow {
                     elide: Text.ElideMiddle
                 }
                 ActionBtn {text: qsTr("Open"); onClicked: win.chooseFile()}
-                ActionBtn {text: qsTr("Undo"); quiet: true; horizontalPadding: 7; visible: win.loaded; enabled: backend.canUndo || win.pending; onClicked: win.undo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Undo")}
-                ActionBtn {text: qsTr("Redo"); quiet: true; horizontalPadding: 7; visible: win.loaded; enabled: backend.canRedo && !win.pending; onClicked: backend.redo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Redo")}
+                ActionBtn {text: qsTr("Undo"); quiet: true; horizontalPadding: 7; visible: win.editable; enabled: backend.canUndo || win.pending; onClicked: win.undo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Undo")}
+                ActionBtn {text: qsTr("Redo"); quiet: true; horizontalPadding: 7; visible: win.editable; enabled: backend.canRedo && !win.pending; onClicked: backend.redo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Redo")}
                 ActionBtn {text: qsTr("Pin names"); visible: win.loaded; onClicked: win.showPins()}
-                ActionBtn {text: qsTr("Review & export"); visible: win.loaded; primary: true; onClicked: win.showReview()}
+                ActionBtn {text: qsTr("Review & export"); visible: win.editable; primary: true; onClicked: win.showReview()}
                 ActionBtn {text: "?"; quiet: true; onClicked: help.open()}
             }
             Rule {}
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: !win.loaded && !win.reviewingHipot
+                visible: !win.loaded && !win.hipot
                 ColumnLayout {
                     anchors.centerIn: parent
                     width: Math.min(parent.width-80,540)
                     spacing: 18
                     Image {source: "qrc:/wirebench.svg"; sourceSize: Qt.size(60,60); Layout.alignment: Qt.AlignHCenter}
                     Heading {text: qsTr("Edit a learned program"); Layout.alignment: Qt.AlignHCenter; font.pixelSize: 27}
-                    Hint {text: qsTr("Edit a low-voltage Learn file or review a 4250 HiPot program offline."); font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter}
+                    Hint {text: qsTr("Edit a low-voltage Learn file or a Cirris 4250 DC HiPot program offline."); font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter}
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: 12
                         spacing: 14
                         ActionBtn {text: qsTr("Open program"); primary: true; onClicked: backend.choose()}
                         ActionBtn {text: qsTr("Try example"); onClicked: backend.example()}
+                        ActionBtn {text: qsTr("Try HiPot example"); onClicked: backend.hipotExample()}
                     }
                 }
             }
@@ -265,7 +320,7 @@ ApplicationWindow {
                 objectName: "hipotReview"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: win.reviewingHipot
+                visible: win.hipot
                 spacing: 0
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -286,7 +341,7 @@ ApplicationWindow {
                         Layout.fillHeight: true
                         clip: true
                         keyNavigationEnabled: true
-                        focus: win.reviewingHipot
+                        focus: win.hipot
                         model: win.doc.nets || []
                         boundsBehavior: Flickable.StopAtBounds
                         ScrollBar.vertical: ScrollBar {}
@@ -323,59 +378,77 @@ ApplicationWindow {
                     }
                     Rule {}
                     Hint {text: qsTr("Wire limit %1    /    Shorts threshold %2").arg(win.doc.wireResistance || "").arg(win.doc.shortsResistance || "")}
+                    Rule {}
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Repeater {
+                            model: [[qsTr("Wait for button"),win.doc.waitForButton],[qsTr("Safety switch"),win.doc.safetySwitch]]
+                            delegate: RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Txt {text: parent.modelData[0]; wrapMode: Text.Wrap; elide: Text.ElideNone; Layout.fillWidth: true}
+                                Txt {
+                                    font.weight: Font.DemiBold
+                                    color: parent.modelData[1] ? win.fg : win.warning
+                                    text: parent.modelData[1] ? qsTr("On") : qsTr("Off")
+                                    Layout.rightMargin: 10
+                                }
+                            }
+                        }
+                    }
+                    Hint {
+                        color: win.warning
+                        text: qsTr("These settings come from the file. Wirebench cannot verify the fixture, safety interlock or actual voltage.")
+                    }
                 }
                 Rectangle {Layout.fillHeight: true; implicitWidth: 1; color: win.edge}
                 Rectangle {
                     Layout.fillHeight: true
-                    Layout.preferredWidth: Math.min(410,win.width*0.42)
+                    Layout.preferredWidth: Math.min(430,win.width*0.45)
                     color: win.surface
-                    Flickable {
+                    ColumnLayout {
                         anchors.fill: parent
-                        clip: true
-                        contentWidth: width
-                        contentHeight: hvSettings.implicitHeight+48
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {}
-                        ColumnLayout {
-                            id: hvSettings
-                            x: 24; y: 24
-                            width: parent.width-48
-                            spacing: 14
-                            Tag {text: qsTr("4250    /    DC HiPot    /    Read only"); color: win.warning}
-                            Heading {text: qsTr("Program settings"); Layout.fillWidth: true}
-                            Rule {}
-                            Repeater {
-                                model: !win.reviewingHipot ? [] : [
-                                    [qsTr("Dielectric withstand"),win.doc.dwVoltage,win.doc.dwCurrent,win.doc.dwDwell],
-                                    [qsTr("Insulation resistance"),win.doc.irVoltage,win.doc.irResistance,win.doc.irTime]]
-                                delegate: ColumnLayout {
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    spacing: 7
-                                    Txt {text: parent.modelData[0]; Layout.fillWidth: true; font.weight: Font.DemiBold}
-                                    Heading {text: parent.modelData[1]; color: win.blue; font.family: "monospace"; font.pixelSize: 25}
-                                    Txt {text: parent.modelData[2]+"    /    "+parent.modelData[3]; color: win.muted; font.family: "monospace"}
-                                    Rule {Layout.topMargin: 10}
-                                }
+                        anchors.margins: win.compact ? 15 : 22
+                        spacing: win.compact ? 7 : 13
+                        Tag {text: qsTr("Cirris 4250    /    DC HiPot"); color: win.warning}
+                        Heading {text: qsTr("Program settings"); Layout.fillWidth: true}
+                        Rule {}
+                        Flickable {
+                            id: hvScroll
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            clip: true
+                            contentWidth: width
+                            contentHeight: hvSettings.implicitHeight
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar {}
+                            ColumnLayout {
+                                id: hvSettings
+                                width: hvScroll.width - 10
+                                spacing: win.compact ? 6 : 10
+                                Txt {text: qsTr("Dielectric withstand"); font.weight: Font.DemiBold; color: win.blue}
+                                HipotField {id: dwVoltage; key: "dwVoltage"; caption: qsTr("DW voltage"); unit: "V"}
+                                HipotField {id: dwCurrent; key: "dwCurrent"; caption: qsTr("Max current"); unit: "µA"}
+                                HipotField {id: dwDwell; key: "dwDwell"; caption: qsTr("DW dwell"); unit: "ms"}
+                                Rule {Layout.topMargin: 7; Layout.bottomMargin: 7}
+                                Txt {text: qsTr("Insulation resistance"); font.weight: Font.DemiBold; color: win.blue}
+                                HipotField {id: irVoltage; key: "irVoltage"; caption: qsTr("IR voltage"); unit: "V"}
+                                HipotField {id: irResistance; key: "irResistance"; caption: qsTr("Min resistance"); unit: "MΩ"}
+                                HipotField {id: irTime; key: "irTime"; caption: qsTr("IR dwell"); unit: "ms"}
                             }
-                            Repeater {
-                                model: [[qsTr("Wait for button"),win.doc.waitForButton],[qsTr("Safety switch"),win.doc.safetySwitch]]
-                                delegate: RowLayout {
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    Txt {Layout.fillWidth: true; text: parent.modelData[0]}
-                                    Txt {
-                                        font.weight: Font.DemiBold
-                                        color: parent.modelData[1] ? win.fg : win.warning
-                                        text: parent.modelData[1] ? qsTr("On") : qsTr("Off")
-                                    }
-                                }
-                            }
-                            Rule {}
-                            Hint {
-                                color: win.warning
-                                text: qsTr("These settings come from the file. Wirebench cannot verify the fixture, safety interlock or actual voltage.")
-                            }
+                        }
+                        Rule {}
+                        Hint {
+                            color: win.warning
+                            visible: win.hipot && !win.editable
+                            text: qsTr("This profile is outside the standard 4250 DC ranges and is read only.")
+                        }
+                        RowLayout {
+                            visible: win.editable
+                            Layout.fillWidth: true
+                            Item {Layout.fillWidth: true}
+                            ActionBtn {text: qsTr("Reset"); enabled: win.pending; onClicked: {win.reset(); backend.clearMessage()}}
+                            ActionBtn {text: qsTr("Apply"); primary: true; enabled: win.pending; onClicked: win.apply()}
                         }
                     }
                 }
@@ -552,7 +625,7 @@ ApplicationWindow {
                     elide: Text.ElideNone
                     font.pixelSize: 13
                     color: backend.message ? win.warning : win.muted
-                    text: backend.message || (win.loaded ? qsTr("%1 unnamed pins    /    %2 missing pairs").arg(win.doc.unnamed).arg(win.doc.missing) : win.reviewingHipot ? qsTr("HiPot review only. Editing and export are disabled.") : qsTr("Cirris 4200 / 4250    •    Low voltage"))
+                    text: backend.message || (win.loaded ? qsTr("%1 unnamed pins    /    %2 missing pairs").arg(win.doc.unnamed).arg(win.doc.missing) : win.hipot ? qsTr("HiPot file only. Verify all limits against the approved test specification.") : qsTr("Cirris 4200 / 4250"))
                 }
                 Txt {text: qsTr("F1   Shortcuts"); font.pixelSize: 13; color: win.muted}
             }
@@ -668,7 +741,11 @@ Panel {
             anchors.fill: parent
             spacing: 15
             Heading {text: qsTr("Review changes")}
-            Hint {text: qsTr("%1 checks    /    %2 changes since opening").arg(win.pairs.length).arg((win.doc.changes || []).length)}
+            Hint {
+                text: win.hipot
+                    ? qsTr("Cirris 4250 DC HiPot    /    Changes since opening %1").arg((win.doc.changes || []).length)
+                    : qsTr("%1 checks    /    %2 changes since opening").arg(win.pairs.length).arg((win.doc.changes || []).length)
+            }
             Rule {}
             ListView {
                 id: changes
@@ -694,6 +771,13 @@ Panel {
                 color: win.warning
                 visible: !!win.doc.unnamed || !!win.doc.missing
                 text: qsTr("%1 unnamed pins and %2 missing pairs. Unnamed pins can leave gaps in the report.").arg(win.doc.unnamed || 0).arg(win.doc.missing || 0)
+            }
+            Hint {
+                visible: win.hipot
+                color: win.warning
+                text: qsTr("Wait for button %1    /    Safety switch %2").arg(win.doc.waitForButton ? qsTr("On") : qsTr("Off"))
+                      .arg(win.doc.safetySwitch ? qsTr("On") : qsTr("Off")) + "\n"
+                      + qsTr("WIRE instructions and start settings are unchanged. Confirm the limits, fixture and safety interlock before use.")
             }
             Hint {text: qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release.")}
             RowLayout {

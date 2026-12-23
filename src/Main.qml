@@ -42,7 +42,7 @@ ApplicationWindow {
     property bool forceQuit: false
     property bool quitting: false
     property bool pending: false
-    readonly property bool blocked: wireEditor.visible || pins.visible || review.visible || discard.visible || help.visible
+    readonly property bool blocked: wireEditor.visible || netEditor.visible || pins.visible || review.visible || discard.visible || help.visible
 
     function reset() {
         expected.text = pair.expected || ""
@@ -135,6 +135,7 @@ ApplicationWindow {
             netList.contentY=0
             hvScroll.contentY=0
             wireText.positionViewAtBeginning()
+            standaloneNets.positionViewAtBeginning()
             if (win.hipot) netList.forceActiveFocus()
             else canvas.forceActiveFocus()
         }
@@ -142,7 +143,7 @@ ApplicationWindow {
     }
     onClosing: close => {
         if (forceQuit) return
-        if (wireEditor.visible || pins.visible || review.visible || help.visible) {close.accepted=false; return}
+        if (wireEditor.visible || netEditor.visible || pins.visible || review.visible || help.visible) {close.accepted=false; return}
         if (backend.dirty || pending) {
             close.accepted=false
             quitting=true
@@ -152,7 +153,11 @@ ApplicationWindow {
 
     Shortcut { sequence: "Ctrl+O"; enabled: !win.blocked; onActivated: win.chooseFile() }
     Shortcut { sequence: "Ctrl+S"; enabled: win.editable && !win.blocked; onActivated: win.showReview() }
-    Shortcut { sequence: "Ctrl+E"; enabled: win.hipot && win.editable && !win.blocked; onActivated: wireEditor.start() }
+    Shortcut {
+        sequence: "Ctrl+E"
+        enabled: (win.hipot || !!win.doc.canEditNets) && win.editable && !win.blocked
+        onActivated: win.standalone ? netEditor.start() : wireEditor.start()
+    }
     Shortcut { sequence: "Ctrl+L"; enabled: win.editable && !win.blocked; onActivated: win.showPins() }
     Shortcut { sequence: "Ctrl+Z"; enabled: !win.blocked && !(win.hipot && win.pending && hvScroll.activeFocus) && !expected.activeFocus && !tolerance.activeFocus && !settle.activeFocus; onActivated: win.undo() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: !win.blocked && !win.pending; onActivated: backend.redo() }
@@ -293,7 +298,7 @@ ApplicationWindow {
                 Layout.preferredHeight: 70
                 spacing: 10
                 Image {source: "qrc:/wirebench.svg"; sourceSize: Qt.size(29,29)}
-                Txt {text: "Wirebench"; font.pixelSize: 19; font.bold: true}
+                Txt {text: "Wirebench"; visible: !win.doc.file || win.width>=960; font.pixelSize: 19; font.bold: true}
                 Txt {
                     Layout.fillWidth: true
                     Layout.leftMargin: 8
@@ -318,15 +323,21 @@ ApplicationWindow {
                     width: Math.min(parent.width-80,540)
                     spacing: 18
                     Image {source: "qrc:/wirebench.svg"; sourceSize: Qt.size(60,60); Layout.alignment: Qt.AlignHCenter}
-                    Heading {text: qsTr("Edit a learned program"); Layout.alignment: Qt.AlignHCenter; font.pixelSize: 27}
-                    Hint {text: qsTr("Open a Learn or 4250 DC HiPot .txt file, or edit labels in a standalone .wir file."); font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter}
+                    Heading {text: qsTr("Edit a Cirris program"); Layout.alignment: Qt.AlignHCenter; font.pixelSize: 27}
+                    Hint {text: qsTr("Open a Learn or 4250 DC HiPot .txt file, or a standalone .wir program."); font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter}
+                    ActionBtn {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: 8
+                        text: qsTr("Open program")
+                        primary: true
+                        onClicked: backend.choose()
+                    }
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
-                        Layout.topMargin: 12
-                        spacing: 14
-                        ActionBtn {text: qsTr("Open program"); primary: true; onClicked: backend.choose()}
-                        ActionBtn {text: qsTr("Try example"); onClicked: backend.example()}
+                        spacing: 12
+                        ActionBtn {text: qsTr("Try Learn example"); onClicked: backend.example()}
                         ActionBtn {text: qsTr("Try HiPot example"); onClicked: backend.hipotExample()}
+                        ActionBtn {objectName: "tryWirelist"; text: qsTr("Try .wir example"); onClicked: backend.wirelistExample()}
                     }
                 }
             }
@@ -341,29 +352,102 @@ ApplicationWindow {
                     Heading {Layout.fillWidth: true; text: qsTr("Standalone wirelist")}
                     Tag {color: win.teal; text: qsTr("%1 pins    /    %2 labels").arg(win.rows.length+win.cols.length).arg(Object.keys(win.labels).length)}
                 }
-                Hint {text: qsTr("Use Pin names to edit or copy labels. Wiring, components and test settings stay as written.")}
+                Hint {
+                    visible: win.standalone && !win.doc.canEditNets
+                    text: qsTr("This wirelist has no supported net section. Only labels can be edited.")
+                }
                 Rule {}
-                ListView {
-                    id: wireText
-                    clip: true
-                    Layout.fillWidth: true
+                RowLayout {
                     Layout.fillHeight: true
-                    model: win.standalone ? win.doc.text.split("\n") : []
-                    ScrollBar.vertical: ScrollBar {}
-                    boundsBehavior: Flickable.StopAtBounds
-                    delegate: RowLayout {
-                        required property int index
-                        required property string modelData
-                        width: wireText.width-18
-                        spacing: 16
-                        Txt {Layout.preferredWidth: 60; Layout.alignment: Qt.AlignTop; horizontalAlignment: Text.AlignRight; color: win.muted; font.family: "monospace"; text: index+1}
-                        Txt {
+                    Layout.fillWidth: true
+                    spacing: 16
+                    ColumnLayout {
+                        visible: !!win.doc.canEditNets
+                        Layout.fillHeight: true
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 44
+                        spacing: 8
+                        RowLayout {
+                            Tag {Layout.fillWidth: true; text: qsTr("Wire nets (%1)").arg(standaloneNets.count)}
+                            ActionBtn {
+                                objectName: "editStandaloneNets"
+                                text: qsTr("Edit nets")
+                                onClicked: netEditor.start()
+                            }
+                        }
+                        ListView {
+                            id: standaloneNets
+                            objectName: "standaloneNets"
                             Layout.fillWidth: true
-                            font.family: "monospace"
-                            text: modelData
-                            color: modelData.trim().startsWith("*") ? win.muted : modelData.includes("=") || modelData.trim()==="LABELS" ? win.teal : win.fg
-                            wrapMode: Text.Wrap
-                            elide: Text.ElideNone
+                            Layout.fillHeight: true
+                            clip: true
+                            model: win.standalone ? win.doc.nets : []
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar {}
+                            delegate: Rectangle {
+                                required property var modelData
+                                required property int index
+                                width: standaloneNets.width - 12
+                                height: Math.max(44,netPoints.implicitHeight + 22)
+                                color: index%2 ? "transparent" : win.surface
+                                radius: 4
+                                Txt {
+                                    id: netNumber
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    font.family: "monospace"
+                                    color: win.teal
+                                    text: parent.modelData.number
+                                }
+                                Txt {
+                                    id: netPoints
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: Math.max(48,netNumber.implicitWidth+20)
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    font.family: "monospace"
+                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideNone
+                                    readonly property var entries: parent.modelData.pins.map(pin => win.labels[pin] ? pin+" ("+win.labels[pin]+")" : pin)
+                                    FontMetrics {id: pinMetrics; font: netPoints.font}
+                                    readonly property string singleLine: entries.join("   ·   ")
+                                    text: pinMetrics.advanceWidth(singleLine)>width ? entries.join("\n") : singleLine
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {visible: !!win.doc.canEditNets; color: win.edge; implicitWidth: 1; Layout.fillHeight: true}
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredWidth: 56
+                        spacing: 8
+                        Tag {Layout.preferredHeight: 36; text: qsTr("Program text")}
+                        ListView {
+                            id: wireText
+                            clip: true
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            model: win.standalone ? win.doc.text.split("\n") : []
+                            ScrollBar.vertical: ScrollBar {}
+                            boundsBehavior: Flickable.StopAtBounds
+                            delegate: RowLayout {
+                                required property int index
+                                required property string modelData
+                                width: wireText.width-18
+                                spacing: 16
+                                Txt {Layout.preferredWidth: 60; Layout.alignment: Qt.AlignTop; horizontalAlignment: Text.AlignRight; color: win.muted; font.family: "monospace"; text: index+1}
+                                Txt {
+                                    Layout.fillWidth: true
+                                    font.family: "monospace"
+                                    text: modelData
+                                    color: modelData.trim().startsWith("*") ? win.muted : modelData.includes("=") || modelData.trim()==="LABELS" ? win.teal : win.fg
+                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideNone
+                                }
+                            }
                         }
                     }
                 }
@@ -408,7 +492,7 @@ ApplicationWindow {
                         clip: true
                         keyNavigationEnabled: true
                         focus: win.hipot
-                        model: win.doc.nets || []
+                        model: win.hipot ? win.doc.nets : []
                         boundsBehavior: Flickable.StopAtBounds
                         ScrollBar.vertical: ScrollBar {}
                         delegate: Rectangle {
@@ -698,6 +782,132 @@ ApplicationWindow {
         }
     }
     // DIALOGS
+    Panel {
+        id: netEditor
+        objectName: "netEditor"
+        width: Math.min(win.width-48,1000)
+        height: Math.min(win.height-64,650)
+        readonly property var draft: netInput.text.split("\n")
+        readonly property var preview: visible ? backend.previewNets(draft) : ({})
+        function start() {
+            backend.clearMessage()
+            netInput.text = win.doc.netRows.join("\n")
+            netInput.cursorPosition = 0
+            open()
+        }
+        onOpened: { netInput.forceActiveFocus(); draftScroll.contentItem.contentY = 0 }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            Heading {text: qsTr("Edit nets")}
+            Hint {text: qsTr("Enter one net per line. Start with its number, then list the pins separated by spaces. Add or remove lines to change groups.")}
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 18
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 1
+                    spacing: 9
+                    Tag {text: qsTr("Net number and physical pins")}
+                    ScrollView {
+                        id: draftScroll
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        contentWidth: availableWidth
+                        TextArea {
+                            id: netInput
+                            topInset: 0
+                            bottomInset: 0
+                            objectName: "standaloneDraft"
+                            textFormat: TextEdit.PlainText
+                            wrapMode: TextEdit.Wrap
+                            selectByMouse: true
+                            font.family: "monospace"
+                            font.pixelSize: 15
+                            color: win.fg
+                            topPadding: 12
+                            bottomPadding: 12
+                            background: Rectangle {
+                                color: win.color
+                                border.color: netInput.activeFocus ? win.teal : win.edge
+                                radius: Math.min(5,theme.radius)
+                            }
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 1
+                    spacing: 9
+                    Tag {text: qsTr("Proposed changes")}
+                    ListView {
+                        id: netPreview
+                        objectName: "netPreview"
+                        clip: true
+                        Layout.fillHeight: true
+                        Layout.fillWidth: true
+                        spacing: 10
+                        model: netEditor.preview.changes || []
+                        ScrollBar.vertical: ScrollBar {}
+                        delegate: Txt {
+                            required property string modelData
+                            width: netPreview.width-14
+                            text: modelData
+                            color: win.teal
+                            font.family: "monospace"
+                            wrapMode: Text.Wrap
+                            elide: Text.ElideNone
+                        }
+                        Hint {
+                            width: parent.width
+                            visible: netPreview.count===0
+                            color: netEditor.preview.error ? win.warning : win.muted
+                            text: netEditor.preview.error || qsTr("No changes to the current nets.")
+                        }
+                    }
+                    Tag {text: qsTr("Points in the opened wirelist")}
+                    ListView {
+                        id: knownPoints
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(132,Math.floor(netEditor.height/110)*22)
+                        clip: true
+                        model: netEditor.visible ? win.rows.concat(win.cols) : []
+                        ScrollBar.vertical: ScrollBar {}
+                        delegate: Txt {
+                            required property string modelData
+                            width: knownPoints.width-14
+                            height: 22
+                            text: modelData + "     " + (win.labels[modelData] || "")
+                            font.family: "monospace"
+                            color: win.muted
+                        }
+                    }
+                }
+            }
+            Rule {}
+            Hint {
+                color: win.warning
+                text: qsTr("Net changes affect continuity, isolation and HiPot grouping. Check the wiring drawing and verify the exported copy on the tester.")
+            }
+            Hint {visible: !!backend.message; text: backend.message; color: win.warning}
+            RowLayout {
+                Item {Layout.fillWidth: true}
+                ActionBtn {text: qsTr("Cancel"); onClicked: netEditor.close()}
+                ActionBtn {
+                    objectName: "applyStandaloneNets"
+                    text: qsTr("Apply nets")
+                    primary: true
+                    enabled: netPreview.count>0 && !netEditor.preview.error
+                    onClicked: if (backend.updateNets(netEditor.draft)) netEditor.close()
+                }
+            }
+        }
+    }
     Panel {
         id: wireEditor
         objectName: "wireEditor"
@@ -1143,7 +1353,7 @@ ApplicationWindow {
             spacing: 15
             Heading {text: qsTr("Review changes")}
             Hint {
-                text: win.standalone ? qsTr("Standalone .wir    /    %1 label changes").arg((win.doc.changes || []).length) : win.hipot
+                text: win.standalone ? qsTr("Standalone .wir    /    %1 net changes    /    %2 label changes").arg((win.doc.netChanges || []).length).arg((win.doc.changes || []).length) : win.hipot
                     ? qsTr("Cirris 4250 DC HiPot    /    Changes since opening %1").arg((win.doc.changes || []).length)
                     : qsTr("%1 checks    /    %2 changes since opening").arg(win.pairs.length).arg((win.doc.changes || []).length)
             }
@@ -1183,7 +1393,7 @@ ApplicationWindow {
                       .arg(win.doc.safetySwitch ? qsTr("On") : qsTr("Off")) + "\n"
                       + qsTr("Start settings are unchanged. Check the nets, limits, fixture and safety interlock before use.")
             }
-            Hint {text: win.standalone ? qsTr("Export saves a new .wir copy. Check the labels on the intended tester.") : qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release.")}
+            Hint {text: win.standalone ? qsTr("Export saves a new .wir copy. Verify the nets, labels and protection settings on the intended tester.") : qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release.")}
             RowLayout {
                 Item {Layout.fillWidth: true}
                 ActionBtn {text: qsTr("Back"); onClicked: review.close()}
@@ -1219,7 +1429,7 @@ ApplicationWindow {
             Heading {text: qsTr("Keyboard shortcuts")}
             Repeater {
                 model: [["Ctrl + O",qsTr("Open program")],["Ctrl + L",qsTr("Pin names")],
-                    ["Ctrl + E",qsTr("Edit wires")],
+                    ["Ctrl + E",win.standalone ? qsTr("Edit nets") : qsTr("Edit wires")],
                     ["← ↑ ↓ →",qsTr("Move between checks")],["Enter",qsTr("Edit or apply a check")],
                     ["Esc",qsTr("Cancel field edits or close a dialog")],
                     ["Ctrl + Z",qsTr("Undo")],["Ctrl + Shift + Z",qsTr("Redo")],

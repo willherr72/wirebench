@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QTextStream>
+#include <QRegularExpression>
 
 int cli(QStringList args) {
     if (args.value(0) == "ctl") return ctl(args.mid(1));
@@ -18,7 +19,8 @@ int cli(QStringList args) {
                           "[--dw-dwell ms] [--ir-voltage V] [--ir-resistance MOhm] [--ir-time ms] "
                           "[--name PIN=SIGNAL] [--add-wire J1-PIN,J2-PIN] [--remove-wire J1-PIN,J2-PIN] "
                           "[--replace-wire OLD_J1,OLD_J2,NEW_J1,NEW_J2] [--json]\n"
-                          "wirebench wir FILE.wir [--name PIN=LABEL] [--output NEW.wir] [--json]\n"
+                          "wirebench wir FILE.wir [--name PIN=LABEL] [--set-net N=PIN,PIN,...] "
+                          "[--remove-net N] [--output NEW.wir] [--json]\n"
                           "wirebench copy-names SOURCE TARGET [--netnames] [--replace] [--include-unused] "
                           "[--output NEW] [--json]\n"
                           "wirebench ctl --help\n"
@@ -56,6 +58,7 @@ int cli(QStringList args) {
         bool replace = false, nets = false, unused = false;
         QString output;
         QVariantMap names;
+        QMap<int, QString> netEdits;
         for (int i = first; i < args.size(); ++i) {
             const auto option = args[i];
             const auto value = args.value(i+1);
@@ -66,12 +69,35 @@ int cli(QStringList args) {
             else if (option == "--output" && output.isEmpty()) {
                 output = value;
                 ++i;
+            } else if (!copy && (option == "--set-net" || option == "--remove-net")) {
+                const bool remove = option == "--remove-net";
+                const auto number = value.section('=', 0, 0);
+                if (!QRegularExpression("^[0-9]+$").match(number).hasMatch() || number.toInt() <= 0 ||
+                    value.count('=') != (remove ? 0 : 1)) return fail(usage);
+                const int id = number.toInt();
+                if (netEdits.contains(id)) return fail("Repeated net number.");
+                const auto pins = value.section('=', 1).split(',');
+                if (!remove && (pins.size() < 2 || pins.contains("") || value.contains(QRegularExpression("\\s"))))
+                    return fail(usage);
+                netEdits[id] = remove ? QString() : QString::number(id) + " " + pins.join(" ");
+                ++i;
             } else if (!copy && option == "--name" && value.count('=') == 1) {
                 const auto pin = value.section('=', 0, 0);
                 if (names.contains(pin)) return fail("Repeated pin name.");
                 names[pin] = value.section('=', 1);
                 ++i;
             } else return fail(usage);
+        }
+        if (!netEdits.isEmpty()) {
+            QMap<int, QString> groups;
+            for (const auto &line : b.view()["netRows"].toStringList())
+                groups[line.section(' ', 0, 0).toInt()] = line;
+            for (auto it = netEdits.cbegin(); it != netEdits.cend(); ++it) {
+                if (it.value().isEmpty()) {
+                    if (!groups.remove(it.key())) return fail("No such net to remove.");
+                } else groups[it.key()] = it.value();
+            }
+            if (!b.updateNets(groups.values())) return fail(b.message());
         }
         QVariantMap summary;
         if (copy) {
@@ -105,7 +131,12 @@ int cli(QStringList args) {
                     << summary["kept"].toStringList().size() << " kept, "
                     << summary["unmatched"].toStringList().size() << " unmatched\n";
             } else {
-                out << "Cirris .wir    " << doc["file"].toString() << "    Labels only\n";
+                out << "Cirris .wir    " << doc["file"].toString() << '\n';
+                if (!doc["canEditNets"].toBool()) out << "No supported net section. Labels only.\n";
+                for (const auto &line : doc["netRows"].toStringList()) out << "  " << line << '\n';
+                for (const auto &change : doc["netChanges"].toStringList()) out << change << '\n';
+                if (!doc["netChanges"].toStringList().isEmpty())
+                    out << "Check continuity, isolation and HiPot groups on the intended tester.\n";
                 const auto labels = doc["labels"].toMap();
                 for (const auto &pin : doc["rows"].toStringList() + doc["columns"].toStringList())
                     out << "  " << pin << "    " << labels.value(pin).toString() << '\n';

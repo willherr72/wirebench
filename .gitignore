@@ -1,6 +1,7 @@
 /build/
 *.wb1
 *.wir
+!tests/standalone-example.wir
 /learned-program-*
 /bench-*.json
 /bench-*.txt

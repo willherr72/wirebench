@@ -79,6 +79,12 @@ The [4200 Series user manual](https://cirris.com/download/4200-series-user-manua
 
 On a powered-off tester, the vendor documents USB mass storage under the volume “4200 SERIES”. Section 15.3 describes program files. The CTL guide (pp. 14 and 28) describes the hidden `~Cirris/Data/~memloc001.wir` slot naming. A read-only copy is useful if CTL cannot retrieve the complete wirelist.
 
+## Standalone wirelist files
+
+The [4200 Series manual](https://cirris.com/download/4200-series-user-manual/) §§15.3.1–15.3.2 shows numbered groups, continuation lines, components and labels. It explains how the tester uses the net list for continuity, isolation and HiPot checks. `wirebench wir FILE.wir --json` reads a local copy. Review `canEditNets`, `nets` and `netChanges` before saving a draft. Component tests and script calls stay separate from the net list.
+
+Wirebench preserves the recorded signature fields. Its offline checks compare edited groups and labels after parsing the new file. They cannot establish that the tester accepts the signatures, that the adapter mapping is correct or that the resulting voltage groups are safe. Verify the wiring and protection settings with the approved test plan and intended tester. The included practice file uses fictional signatures and is for offline use only.
+
 ## High voltage
 
 The [4200](https://cirris.com/4200-2/) is LV only. The [4250](https://cirris.com/product/4250/) supports dielectric withstand and insulation resistance up to 1500 V DC as standard, with 2000 V DC and 1000 V AC options. GETV reports scanner capability. The 2021 CTL examples predate some current options, so keep the raw reply.
@@ -97,4 +103,4 @@ Before considering a remote start, require an approved assembly-specific program
 
 ## Offline tests
 
-Run `bin/test -V` with Python 3 and Lua 5.1 installed. The tests exercise both editors and read-only range handling, emulate serial devices, and compare recorded Lua results against synthetic checks. The fixture models resistance, nominal current levels and a simple voltage cap. It injects faults separately. It cannot test calibration, transients, settling, relay behavior, standalone script loading or real serial responses.
+Run `bin/test -V` with Python 3 and Lua 5.1 installed. The tests exercise all three editors and read-only range handling, emulate serial devices, and compare recorded Lua results against synthetic checks. The fixture models resistance, nominal current levels and a simple voltage cap. It injects faults separately. It cannot test calibration, transients, settling, relay behavior, standalone script loading or real serial responses.

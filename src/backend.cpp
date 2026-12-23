@@ -56,6 +56,9 @@ void Backend::example() {
 void Backend::hipotExample() {
     requestOpen(":/hipot-example.txt");
 }
+void Backend::wirelistExample() {
+    requestOpen(":/standalone-example.wir");
+}
 void Backend::requestOpen(const QString &path) {
     pending = path;
     if (dirty())
@@ -120,7 +123,9 @@ bool Backend::save(const QString &path) {
     if (data.size() > 1024 * 1024) return report(tr("The exported program would exceed 1 MiB."));
     if (isStandalone()) {
         Wirelist check;
-        if (!check.parse(data).isEmpty() || check.names() != std::get<Wirelist>(history.at(pos)).names())
+        const auto &currentWirelist = std::get<Wirelist>(history.at(pos));
+        if (!check.parse(data).isEmpty() || check.names() != currentWirelist.names() ||
+            check.nets().groups() != currentWirelist.nets().groups())
             return report(tr("The edited .wir did not pass verification."));
     } else if (isHipot()) {
         HipotProgram check;
@@ -145,6 +150,21 @@ bool Backend::apply(const Program &next) {
 }
 bool Backend::updateHipot(const QVariantMap &settings) {
     return editHipot({settings, {}, std::nullopt});
+}
+bool Backend::updateNets(const QStringList &rows) {
+    if (!isStandalone()) return report(tr("Open a standalone .wir file first."));
+    auto next = std::get<Wirelist>(history.at(pos));
+    const auto error = next.edit(std::get<Wirelist>(history.first()), {}, rows);
+    if (!error.isEmpty()) return report(error);
+    return record(next);
+}
+QVariantMap Backend::previewNets(const QStringList &rows) const {
+    if (!isStandalone()) return {{"error", tr("Open a standalone .wir file first.")}};
+    const auto &before = std::get<Wirelist>(history.at(pos));
+    auto next = before;
+    const auto error = next.edit(std::get<Wirelist>(history.first()), {}, rows);
+    if (!error.isEmpty()) return {{"error", error}};
+    return {{"changes", next.nets().changesFrom(before.nets())}};
 }
 bool Backend::updateWires(const QStringList &wires) {
     return editHipot({{}, {}, wires});

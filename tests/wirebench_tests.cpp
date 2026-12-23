@@ -486,6 +486,22 @@ private slots:
         QVERIFY(b.dirty());
         b.confirmOpen();
         QCOMPARE(b.current().bytes(),Program::example());
+
+        b.wirelistExample();
+        QCOMPARE(b.view()["nets"].toList().size(), 5);
+        auto rows = b.view()["netRows"].toStringList();
+        rows[0] = "1 J1-001 J2-002";
+        rows[1] = "2 J1-002 J2-001";
+        QVERIFY(b.updateNets(rows));
+        b.exportCopy();
+        QCOMPARE(QFileInfo(picker.suggestion.toLocalFile()).fileName(), "standalone-example-edited.wir");
+        const auto drafted = b.view();
+        const auto newPath = dir.filePath("copied.wir");
+        emit picker.exportSelected(QUrl::fromLocalFile(newPath));
+        QVERIFY(!b.dirty());
+        QVERIFY(b.load(newPath, Backend::Mode::Auto));
+        QCOMPARE(b.view()["nets"], drafted["nets"]);
+        QCOMPARE(b.view()["labels"], drafted["labels"]);
     }
 
     void themeFallsBack() {
@@ -853,7 +869,7 @@ private slots:
         QCOMPARE(backend.view(),before);
         const auto wir = dir.filePath("tester.WIR");
         QVERIFY(write(wir, "(ABCDEF-MULTI\nJ1 ABC123\nJ2 DEF456\nWIRE LIST SIGNATURE:TEST1\n"
-                           "1 J1-001 J2-001\n*Version:4\n)\n"));
+                           "1 J1-001 J2-001\n2 J1-003 J2-003\n*Version:4\n)\n"));
         QVERIFY(backend.load(wir, Backend::Mode::Auto));
         QTRY_VERIFY(item(window->contentItem(), "standaloneReview")->isVisible());
         QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
@@ -870,6 +886,40 @@ private slots:
         QTRY_VERIFY(!pinDialog->property("visible").toBool());
         QCOMPARE(backend.view()["labels"].toMap()["J1-001"].toString(), QString("MOTOR"));
         QVERIFY(backend.dirty());
+        const auto labeled = backend.view();
+        auto *netDialog = window->findChild<QObject *>("netEditor");
+        QVERIFY(netDialog);
+        QTest::keyClick(window, Qt::Key_E, Qt::ControlModifier);
+        QTRY_VERIFY(netDialog->property("opened").toBool());
+        auto *editor = item(window->contentItem(), "standaloneDraft");
+        auto *applyNets = item(window->contentItem(), "applyStandaloneNets");
+        QVERIFY(editor && applyNets);
+        QVERIFY(!applyNets->isEnabled());
+        editor->setProperty("text", "1 J1-001 J2-003\n2 J1-003 J2-003");
+        QTRY_VERIFY(!applyNets->isEnabled());
+        QCOMPARE(backend.view(), labeled);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!netDialog->property("visible").toBool());
+        QCOMPARE(backend.view(), labeled);
+        click("editStandaloneNets");
+        QTRY_VERIFY(netDialog->property("opened").toBool());
+        editor->setProperty("text", "1 J1-001 J2-003\n2 J1-003 J2-001");
+        QTRY_VERIFY(applyNets->isEnabled());
+        QTRY_COMPARE(item(window->contentItem(), "netPreview")->property("count").toInt(), 2);
+        click("applyStandaloneNets");
+        QTRY_VERIFY(!netDialog->property("visible").toBool());
+        QCOMPARE(backend.view()["netChanges"].toStringList().size(), 2);
+        QCOMPARE(backend.view()["labels"], labeled["labels"]);
+        const auto edited = backend.view();
+        QVERIFY(backend.updateNames({{"J2-001", "ZERO"}}));
+        QCOMPARE(backend.view()["nets"], edited["nets"]);
+        backend.undo();
+        QCOMPARE(backend.view(), edited);
+        backend.undo();
+        QCOMPARE(backend.view(), labeled);
+        backend.redo();
+        QCOMPARE(backend.view(), edited);
+        backend.undo();
         backend.undo();
         QVERIFY(!backend.dirty());
         backend.example();

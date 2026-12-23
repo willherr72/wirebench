@@ -1,6 +1,6 @@
 # Wirebench for Cirris 4200 and 4250 cable testers
 
-Wirebench is a native Linux editor for Cirris cable test programs. Edit low-voltage Learn exports for the Cirris 4200 and 4250, or edit wire connections, pin names and DC HiPot settings in a wire-only Cirris 4250 program. Copy names from an existing program or edit labels in a standalone `.wir` file. The Qt desktop app runs offline on Omarchy without a Windows installation, Wine, a virtual machine or a connected tester.
+Wirebench is a native Linux editor for Cirris cable test programs. Edit low-voltage Learn exports for the Cirris 4200 and 4250, or edit wire connections, pin names and DC HiPot settings in a wire-only Cirris 4250 program. Copy names from an existing program or edit nets and labels in a standalone `.wir` file. The Qt desktop app runs offline on Omarchy without a Windows installation, Wine, a virtual machine or a connected tester.
 
 ![Wirebench showing a synthetic resistance matrix](example.png)
 
@@ -10,7 +10,7 @@ Wirebench is a native Linux editor for Cirris cable test programs. Edit low-volt
 | --- | --- |
 | J1/J2 HD-25 Learn text with `cmpCoilRes` steps | Edit pin names and per-pair values, review changes and export a copy |
 | 4250 DC HiPot text with `WIRE` steps and one matching Standard Settings profile | Edit wire connections, name pins, review net changes, adjust six test settings and export a separate draft |
-| Standalone 4200 Series `.wir` with numeric J1/J2 points | Experimental. Inspect the original text, edit labels and save a new `.wir` copy |
+| Standalone 4200 Series `.wir` with numeric J1/J2 points | Experimental. Inspect the program text, edit numbered nets and pin labels, then save a separate `.wir` copy |
 | Other Easy-Wire `.txt` exports, including mixed components | Use recognized name sections as a source for copying names. The electrical program remains unsupported for editing |
 
 Wirebench is an independent project unaffiliated with Cirris. Hardware functions are experimental and have only been tested with simulations. See [tester control and compatibility](HARDWARE.md) before opening a port.
@@ -51,7 +51,7 @@ Without `--output`, these commands only preview the changes. In JSON, `rows` sho
 
 ## Edit a low-voltage program
 
-1. Open **Wirebench** from the app launcher and choose a Learn text file. **Try example** uses synthetic data for practicing edits.
+1. Open **Wirebench** from the app launcher and choose a Learn text file. **Try Learn example** uses synthetic data for practicing edits.
 2. Click **Pin names**. Enter signal names such as `GND` on each connector. The editor adds `-P` for J1 and `-S` for J2 when absent. It updates all occurrences of the point in the component arguments and writes the ordered `CUSTOM_LABELS` block. It preserves physical pins and step identifiers.
 3. **Fill blanks with PIN numbers** assigns neutral labels such as `PIN01-P`. Replace these with drawing names as needed. Blank pins can leave gaps in a downstream report. Each name must be unique on its side, including after normalizing THROUGH to THRU.
 4. Pick a cell to edit its exact expected resistance in ohms, tolerance in percent and settle time in seconds. Use a decimal point without grouping separators or units. Press **Apply** or Enter. Selecting another pair also applies a valid pending edit. Reset or Escape cancels field edits. Undo reverses an applied edit.
@@ -110,18 +110,27 @@ Wirebench preserves the wire and shorts limits, start behavior and safety-switch
 
 ## Standalone testers
 
-### Edit labels in a .wir file
+### Edit standalone .wir programs
 
-Open a copy of an existing standalone file. Wirebench shows the program text and lets you edit labels for numeric J1/J2 points found in nets, components or existing labels. It recognizes the parenthesized format with adapter entries, a `WIRE LIST SIGNATURE:` line and an optional final `LABELS` section as illustrated in the [4200 Series manual](https://cirris.com/download/4200-series-user-manual/) §§15.3.1–15.3.2. Other layouts may be rejected.
+Choose **Try .wir example** to practice offline with [a fictional wirelist](tests/standalone-example.wir). It includes a three-point net, a same-connector loop and a resistor. The example uses fictional signatures and must stay off the tester. For station work, open a copy of a real tester file.
 
-Labels use 1–30 ASCII letters, digits, underscores or hyphens. They cannot start with a digit or look like a default pin address. Use unique labels. Export keeps the adapter entries, signatures, nets, components, HiPot settings, preferences, reports and line endings. It writes only a separate `.wir` file. There is no conversion between electrical program formats.
+Wirebench shows numbered nets beside the program text. **Pin names** (Ctrl+L) edits labels for numeric J1/J2 points found in the opened nets, components or labels. Use unique labels with 1–30 ASCII letters, digits, underscores or hyphens. Avoid leading digits and default pin addresses. Labels stay with the physical points when the wiring changes.
+
+1. Choose **Edit nets** (Ctrl+E). Each line starts with a positive net number followed by all points in that group. A row such as `3 J1-003 J2-003 J2-004` represents one three-point net.
+2. Change the points on a line, insert a numbered line to add a net, or delete a line to remove one. Use the listed physical points. Keep the numbers in ascending order, at least two distinct points per net and at least one net. Each point can appear in only one net. Make both sides of a swap in the same draft.
+3. Review the old and new groups, choose **Apply nets**, then **Review & export**. Export preserves the adapter entries, signature fields, untouched nets, components, settings, preferences, reports and line endings. It writes a new `.wir` copy. Changes to the grouping can affect continuity, isolation and HiPot testing even when the voltage and other settings stay the same.
+
+Wirebench recognizes the parenthesized program format with adapter entries, a `WIRE LIST SIGNATURE:` line and optional final `LABELS` section in the [4200 Series manual](https://cirris.com/download/4200-series-user-manual/) §§15.3.1–15.3.2. It recognizes net continuation lines before `CHECK COMPONENTS`. A component or Lua measurement never creates a net. If the net section is absent or ambiguous, supported files still allow label edits. Other formats may be rejected.
+
+The CLI returns `canEditNets`, `nets` and `netChanges` in JSON. Each `--set-net` supplies the entire group for one number. `--remove-net` removes a group. Options can be combined, and the final groups are checked together. Omit `--output` to preview.
 
 ```sh
-wirebench wir tester.wir --json
-wirebench wir tester.wir --name J1-001=RETURN --output revised.wir
+wirebench wir tests/standalone-example.wir --json
+wirebench wir tests/standalone-example.wir --set-net 1=J1-001,J2-002 --set-net 2=J1-002,J2-001
+wirebench wir tests/standalone-example.wir --remove-net 4 --name J1-001=POWER --output practice.wir
 ```
 
-**Experimental.** Tests cover synthetic wirelists based on the manual. Real 4200/4250 firmware acceptance is unverified. Check the exported labels, wiring and protection settings on the intended tester before use.
+**Experimental.** Wirebench preserves existing signature fields without calculating new signatures. It does not convert between program formats, change standalone component values or safety settings, or upload the program. Firmware acceptance remains unverified. Check the exported nets against the approved drawing and verify the program and protection settings on the intended tester before use.
 
 ### Tester communication
 
@@ -137,7 +146,7 @@ The [standalone Lua receiver](HARDWARE.md#individual-cmpcoilres-readings) pairs 
 | --- | --- |
 | Ctrl+O | Open a file |
 | Ctrl+L | Name pins |
-| Ctrl+E | Edit HiPot wire connections |
+| Ctrl+E | Edit HiPot wires or standalone .wir nets |
 | Arrows | Move between checks with the grid focused |
 | Enter | Edit or apply a check |
 | Esc | Cancel field edits or close a dialog |

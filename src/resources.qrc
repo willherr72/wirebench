@@ -3,6 +3,7 @@
         <file alias="Main.qml">Main.qml</file>
         <file alias="example.txt">../tests/example.txt</file>
         <file alias="hipot-example.txt">../tests/hipot-example.txt</file>
+        <file alias="standalone-example.wir">../tests/standalone-example.wir</file>
         <file>SKILL.md</file>
         <file alias="wirebench.svg">../share/wirebench.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

@@ -1,4 +1,4 @@
-"""Name transfer across synthetic Easy-Wire and standalone programs."""
+"""Name transfer and net edits across synthetic Easy-Wire and standalone programs."""
 import json
 from pathlib import Path
 import subprocess
@@ -147,6 +147,73 @@ class Names(unittest.TestCase):
         self.call("wir", self.wir, "--output", self.dst, ok=False)
         self.call("wir", self.wir, "--output", self.wir, ok=False)
         self.assertFalse(self.dst.exists())
+
+    def test_wirelist_net_changes(self):
+        for newline in (b"\n", b"\r\n"):
+            before = named.replace(b"\n", newline)
+            self.wir.write_bytes(before)
+            initial = self.call("wir", self.wir)
+            self.assertTrue(initial["canEditNets"])
+            self.assertEqual(initial["nets"], [
+                {"number": 1, "pins": ["J1-001", "J2-001"]},
+                {"number": 2, "pins": ["J1-002", "J2-002", "J2-003"]}])
+            # A same-side bus and component pins. No component is rewritten.
+            args = ["wir", self.wir, "--set-net", "1=J1-001,J1-002,J2-003",
+                    "--remove-net", "2", "--set-net", "3=J1-006,J2-006", "--name", "J2-001=RET"]
+            preview = self.call(*args)
+            self.assertFalse(self.out.exists())
+            self.assertEqual(len(preview["netChanges"]), 3)
+            self.assertEqual(len(preview["changes"]), 1)
+            saved = self.call(*args, "--output", self.out)
+            self.assertEqual(preview["nets"], saved["nets"])
+            reopened = self.call("wir", self.out)
+            self.assertEqual(reopened["nets"], saved["nets"])
+            self.assertEqual(reopened["labels"]["J2-001"], "RET")
+            expected = named.replace(b"1 J1-001 J2-001\n2 J1-002 J2-002\n  J2-003",
+                                     b"1  J1-001  J1-002  J2-003\n3  J1-006  J2-006").replace(b"GND_S", b"RET")
+            self.assertEqual(self.out.read_bytes(), expected.replace(b"\n", newline))
+            self.assertEqual(self.wir.read_bytes(), before)
+            self.out.unlink()
+
+    def test_wirelist_swap_and_comment_preservation(self):
+        contents = wir.replace(b"1 J1-001 J2-001", b"1 J1-1 J2-01  * header\n* keep")
+        contents = contents.replace(b"2 J1-002 J2-002", b"4 J1-002 J2-002").replace(b"  J2-003", b"  J2-003 * tail")
+        self.wir.write_bytes(contents)
+        self.call("wir", self.wir, "--set-net", "1=J1-001,J2-001", "--output", self.out)
+        self.assertEqual(self.out.read_bytes(), contents)
+        self.out.unlink()
+        self.call("wir", self.wir, "--set-net", "1=J1-001,J2-002", "--set-net", "2=J1-006,J2-006",
+                  "--set-net", "4=J1-002,J2-001", "--output", self.out)
+        output = self.out.read_bytes()
+        self.assertIn(b"1  J1-001  J2-002  * header\n* keep\n2  J1-006  J2-006\n4  J1-002  J2-001", output)
+        self.assertIn(b"* tail\nCHECK COMPONENTS", output)
+        self.assertNotIn(b"LABELS", output)
+        self.assertEqual(output.split(b"CHECK COMPONENTS")[1], contents.split(b"CHECK COMPONENTS")[1])
+
+    def test_wirelist_net_validation(self):
+        for value in ("1=J1-001", "1=J1-001,J1-1", "1=J1-001,J2-003", "0=J1-001,J2-001",
+                      "1=J1-001,J3-001", "1=J1-001,J2-025", "1=J1-001,GND_P", "1=J1-001,,J2-001",
+                      "1=J1-001,J2-001 *", "1=J1-001,J2-001\n)", "x=J1-001,J2-001"):
+            self.call("wir", self.wir, "--set-net", value, "--output", self.out, ok=False)
+        for options in (["--remove-net", "1", "--remove-net", "2"], ["--remove-net", "6"],
+                        ["--set-net", "2=J1-001,J2-001", "--remove-net", "2"]):
+            self.call("wir", self.wir, *options, "--output", self.out, ok=False)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.wir.read_bytes(), named)
+
+    def test_wirelist_ambiguous_nets_still_allow_labels(self):
+        for replacement in (b"", b"1 J1-001 J2-001\n2 J2-1 J1-002\n",
+                            b"1 J1-001 J2-001\n2 J3-005 J4-020\n", b"1 J1-001 J2-001\nUNKNOWN NET\n",
+                            b"1 J1-001 J2-001\n2 J2-002\n", b"1 J1-001 J2-001 2 J1-002 J2-002\n"):
+            contents = named.replace(b"1 J1-001 J2-001\n2 J1-002 J2-002\n  J2-003\n", replacement)
+            self.wir.write_bytes(contents)
+            info = self.call("wir", self.wir)
+            self.assertFalse(info["canEditNets"])
+            self.assertEqual(info["nets"], [])
+            self.call("wir", self.wir, "--set-net", "1=J1-001,J2-001", "--output", self.out, ok=False)
+            self.call("wir", self.wir, "--name", "J1-001=NEW", "--output", self.out)
+            self.assertEqual(self.out.read_bytes(), contents.replace(b"GND_P", b"NEW"))
+            self.out.unlink()
 
     def test_standalone_refuses_bad_edits_and_other_formats(self):
         for label in ("1NEG", "J1-1", "j2-01", "J1-001", "bad name", "A" * 31, "Gnd_S", "X\n)"):

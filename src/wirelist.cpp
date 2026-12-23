@@ -63,6 +63,7 @@ QString Wirelist::parse(const QByteArray &input) {
             if (line.startsWith("LABELS", Qt::CaseInsensitive) || line.startsWith(signaturePrefix) ||
                 line.startsWith('(') || assignment.match(line).hasMatch())
                 return invalid;
+            connections.readLine(line, i);
             // Points in numbered nets, continuation lines and component calls
             // are eligible. Never infer a connector's population from its ID.
             const bool row =
@@ -80,13 +81,21 @@ QString Wirelist::parse(const QByteArray &input) {
         }
     }
     if (!closed || !signature || observed.isEmpty()) return invalid;
+    connections.finish();
     points = observed.values();
     points.sort();
     data = input;
     return {};
 }
 
-QString Wirelist::edit(const Wirelist &original, const QVariantMap &updates) {
+QString Wirelist::edit(const Wirelist &original, const QVariantMap &updates,
+                       const std::optional<QStringList> &rows) {
+    auto groups = connections.groups();
+    if (rows) {
+        const auto available = original.points + original.labels.keys();
+        if (const auto error = original.connections.parseDraft(*rows, available, groups); !error.isEmpty())
+            return error;
+    }
     auto next = labels;
     for (auto it = updates.cbegin(); it != updates.cend(); ++it) {
         const auto pin = it.key(), name = it.value().toString().trimmed();
@@ -100,8 +109,8 @@ QString Wirelist::edit(const Wirelist &original, const QVariantMap &updates) {
         else
             next[pin] = name;
     }
-    if (next == labels) return {};
-    if (next == original.labels) {
+    if (next == labels && groups == connections.groups()) return {};
+    if (next == original.labels && groups == original.connections.groups()) {
         *this = original;
         return {};
     }
@@ -112,11 +121,11 @@ QString Wirelist::edit(const Wirelist &original, const QVariantMap &updates) {
         seen.insert(key);
     }
     // Rebuild from the original so undoing an edit restores exact spacing.
-    // Only alter assignment values, insertions and explicit removals.
+    // Label edits come first, so the original net line numbers are still valid.
     const QString newline = original.data.contains("\r\n") ? "\r\n" : "\n";
     auto lines = QString::fromLatin1(original.data).split(newline);
     QStringList additions;
-    if (original.header < 0) additions << "LABELS";
+    if (original.header < 0 && !next.isEmpty()) additions << "LABELS";
     for (auto it = next.cbegin(); it != next.cend(); ++it) {
         if (!original.labels.contains(it.key()))
             additions << it.key() + " = " + it.value().toString();
@@ -132,18 +141,20 @@ QString Wirelist::edit(const Wirelist &original, const QVariantMap &updates) {
         if (!next.contains(it.key())) removed.append(it.value());
     std::sort(removed.begin(), removed.end(), std::greater<int>());
     for (int i : removed) lines.removeAt(i);
-    if (next.isEmpty() && original.header >= 0) lines.removeAt(original.header);
+    if (next.isEmpty() && !original.labels.isEmpty()) lines.removeAt(original.header);
+    original.connections.rewrite(lines, groups);
     Wirelist check;
     const auto output = lines.join(newline).toLatin1();
     if (output.size() > 1024 * 1024 || !check.parse(output).isEmpty() || check.labels != next ||
-        check.points != original.points)
+        check.connections.groups() != groups ||
+        (groups == original.connections.groups() && check.points != original.points))
         return tr("The edited .wir did not pass verification.");
     *this = check;
     return {};
 }
 
 QVariantMap Wirelist::view(const Wirelist &original) const {
-    QStringList pins = points + original.labels.keys(), rows, columns, changes;
+    QStringList pins = original.points + original.labels.keys(), rows, columns, changes;
     pins.removeDuplicates();
     pins.sort();
     for (const auto &pin : pins) {
@@ -152,6 +163,18 @@ QVariantMap Wirelist::view(const Wirelist &original) const {
             changes << pin + "     " + original.labels.value(pin, "—").toString() + "   →   " +
                            labels.value(pin, "—").toString();
     }
-    return {{"standalone", true}, {"rows", rows},       {"columns", columns},
-            {"labels", labels},   {"changes", changes}, {"text", QString::fromLatin1(data).replace("\r\n", "\n")}};
+    QVariantList nets;
+    const auto &groups = connections.groups();
+    for (auto it = groups.cbegin(); it != groups.cend(); ++it)
+        nets << QVariantMap{{"number", it.key()}, {"pins", it.value()}};
+    return {{"standalone", true},
+            {"rows", rows},
+            {"columns", columns},
+            {"nets", nets},
+            {"netRows", connections.rows()},
+            {"canEditNets", !groups.isEmpty()},
+            {"netChanges", connections.changesFrom(original.connections)},
+            {"labels", labels},
+            {"changes", changes},
+            {"text", QString::fromLatin1(data).replace("\r\n", "\n")}};
 }

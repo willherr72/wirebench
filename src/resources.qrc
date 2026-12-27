@@ -1,6 +1,18 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
+        <file>Txt.qml</file>
+        <file>ActionBtn.qml</file>
+        <file>Field.qml</file>
+        <file>Heading.qml</file>
+        <file>Tag.qml</file>
+        <file>Rule.qml</file>
+        <file>Hint.qml</file>
+        <file>Panel.qml</file>
+        <file>BulkEditor.qml</file>
+        <file>MatrixPanel.qml</file>
+        <file>TemplatePanel.qml</file>
+        <file>ChangePanel.qml</file>
         <file alias="example.txt">../tests/example.txt</file>
         <file alias="hipot-example.txt">../tests/hipot-example.txt</file>
         <file alias="standalone-example.wir">../tests/standalone-example.wir</file>

@@ -15,6 +15,8 @@ public:
     ~PortalFilePicker() override;
 
     void openProgram() override;
+    void openComparison() override;
+    void openSetup() override;
     void openNames() override;
     void exportProgram(const QUrl &suggestedUrl) override;
 
@@ -25,6 +27,8 @@ private:
     enum class Action {
         None,
         Open,
+        Compare,
+        Setup,
         Names,
         Export
     };
@@ -37,7 +41,7 @@ private:
     // Best-effort Close of the pending portal request, if there is one.
     void closePendingRequest();
 
-    QString m_pendingPath;
+    QString m_lastFolder, m_pendingPath;
     Action m_pendingAction = Action::None;
     // Bumped per request, so a late reply for a replaced request is ignored.
     int m_pendingGeneration = 0;

@@ -102,6 +102,14 @@ void PortalFilePicker::openProgram() {
     chooseSource(Action::Open);
 }
 
+void PortalFilePicker::openComparison() {
+    chooseSource(Action::Compare);
+}
+
+void PortalFilePicker::openSetup() {
+    chooseSource(Action::Setup);
+}
+
 void PortalFilePicker::openNames() {
     chooseSource(Action::Names);
 }
@@ -113,11 +121,17 @@ void PortalFilePicker::chooseSource(Action action) {
     options.insert(QStringLiteral("accept_label"), tr("Open"));
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("multiple"), false);
-    options.insert(QStringLiteral("current_folder"), portalPathBytes(openFolder()));
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{programs, programFilter(false), programFilter(true)}));
-    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(programs));
+    const auto folder = !m_lastFolder.isEmpty() && QDir(m_lastFolder).exists() ? m_lastFolder : openFolder();
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(folder));
+    const auto filters = action == Action::Setup ? PortalFileFilters{programFilter(false)}
+                                                : PortalFileFilters{programs, programFilter(false), programFilter(true)};
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(filters));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(filters.first()));
 
-    requestFile(QStringLiteral("OpenFile"), action == Action::Names ? tr("Copy names from file") : tr("Open program"), options, action);
+    const auto title = action == Action::Setup ? tr("Copy station setup from a Learn program")
+                     : action == Action::Compare ? tr("Choose a reference program")
+                     : action == Action::Names ? tr("Copy names from file") : tr("Open program");
+    requestFile(QStringLiteral("OpenFile"), title, options, action);
 }
 
 void PortalFilePicker::exportProgram(const QUrl &suggestedUrl) {
@@ -243,6 +257,15 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         return;
 
     const QUrl url(uris.first());
+    if (url.isLocalFile()) m_lastFolder = QFileInfo(url.toLocalFile()).absolutePath();
+    if (action == Action::Setup) {
+        emit setupSelected(url);
+        return;
+    }
+    if (action == Action::Compare) {
+        emit comparisonSelected(url);
+        return;
+    }
     if (action == Action::Names) {
         emit namesSelected(url);
         return;

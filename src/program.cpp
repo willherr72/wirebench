@@ -19,6 +19,42 @@ QByteArray Program::example() {
     return f.readAll();
 }
 
+void Program::copySetup(const Program &source) {
+    header = source.header;
+    footer = source.footer;
+    crlf = source.crlf;
+}
+
+QString Program::componentScript() const {
+    return header.section("    DefaultComponentScript,  ", 1, 1).section('\n', 0, 0);
+}
+
+bool Program::exampleSetup() const {
+    static const auto demo = templateHeader(QString::fromLatin1(example()));
+    return header == demo;
+}
+
+QStringList Program::unusedPins() const {
+    QSet<QString> used;
+    for (const auto &c : checks) {
+        used.insert(c.from);
+        used.insert(c.to);
+    }
+    QStringList unused;
+    for (const auto &pin : rows + columns)
+        if (!used.contains(pin)) unused << pin;
+    return unused;
+}
+
+QString Program::exportError() const {
+    if (checks.isEmpty()) return tr("Add at least one measurement before exporting.");
+    for (const auto &pin : unusedPins()) {
+        if (labels.contains(pin))
+            return tr("%1 has a name but no measurement. Add a check or clear its name before exporting.").arg(pin);
+    }
+    return {};
+}
+
 // Only the station-local component directive varies. Keep it opaque and
 // byte-identical on export. Never resolve its path or execute its contents.
 QString Program::templateHeader(const QString &input) {

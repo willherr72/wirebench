@@ -12,8 +12,8 @@ struct Check {
     QString kind() const;
 };
 
-// Only these fields can change. Neither an edit nor undo can change a test point,
-// the orientation of a pair, the component path, or the tester settings.
+// Existing measurements keep their physical endpoints and order. New ones
+// append to the instruction list. A draft may also have unused grid axes.
 class Program {
     Q_DECLARE_TR_FUNCTIONS(Program)
   public:
@@ -22,6 +22,11 @@ class Program {
     QString parse(QByteArray bytes);
     QString validate() const;
     QByteArray bytes() const;
+    void copySetup(const Program &source);
+    QString componentScript() const;
+    bool exampleSetup() const;
+    QString exportError() const;
+    QStringList unusedPins() const;
     void generateLearnLabels();
     QString generatedLabel(const Check &check) const;
     QString stepLabel(const Check &check) const;

@@ -194,6 +194,7 @@ QVariantMap inspectHipot(QByteArray bytes) {
             {"safetySwitch", settings["SIGNATURE_HIPOT_SAFETY_SWITCH"] == "On"},
             {"wireResistance", settings["WIRERES"]},
             {"shortsResistance", settings["SHORTSRES"]},
+            {"componentResistance", settings["COMPONENT_RESISTANCE"]},
             {"wireCount", wires.size()},
             {"wires", wires},
             {"wiredPins", wiredPins},

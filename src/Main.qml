@@ -32,7 +32,8 @@ ApplicationWindow {
     readonly property var cols: doc.columns || []
     readonly property var labels: doc.labels || ({})
     readonly property bool standalone: doc.standalone === true
-    readonly property bool loaded: pairs.length > 0
+    readonly property bool loaded: doc.lowVoltage === true
+    readonly property bool hasChecks: pairs.length > 0
     readonly property bool hipot: doc.waveform === "DC"
     readonly property bool compact: height < 690
     readonly property bool editable: standalone || loaded || (hipot && !doc.readOnly)
@@ -42,7 +43,7 @@ ApplicationWindow {
     property bool forceQuit: false
     property bool quitting: false
     property bool pending: false
-    readonly property bool blocked: wireEditor.visible || netEditor.visible || pins.visible || review.visible || discard.visible || help.visible
+    readonly property bool blocked: bulk.active || matrixPanel.visible || differences.visible || wireEditor.visible || netEditor.visible || pins.visible || review.visible || discard.visible || help.visible
 
     function reset() {
         expected.text = pair.expected || ""
@@ -76,6 +77,41 @@ ApplicationWindow {
             canvas.forceActiveFocus()
         }
     }
+    function matrixClick(r, c, modifiers) {
+        const header = r < 0 || c < 0
+        const empty = !header && cellId(r, c) === undefined
+        if (!bulk.active && (modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+            if (!apply()) return
+            const seed = !header && hasChecks && (modifiers & Qt.ShiftModifier || (!empty && cellId(r,c) !== selected))
+            bulk.begin(seed ? selected : -1)
+        }
+        if (bulk.active) {
+            bulk.toggle(r, c, !!(modifiers & Qt.ShiftModifier))
+            // New pairs always need limits. Keep the grid focused for
+            // existing checks until the user chooses which value to change.
+            if (bulk.empty.length) bulk.focusValues()
+            else canvas.forceActiveFocus()
+        } else if (header) showPins(r < 0 ? cols[c] : rows[r])
+        else if (empty) {
+            if (apply()) matrixPanel.start(false, r, c)
+        } else selectPair(cellId(r, c))
+    }
+    function startBulk(kind) {
+        if (!apply()) return
+        bulk.begin(-1)
+        if (kind !== undefined) bulk.selectKind(kind)
+        else canvas.forceActiveFocus()
+    }
+    function startMatrix(blank) {
+        if (apply()) matrixPanel.start(blank, -1, -1)
+    }
+    function revealPair(index) {
+        selectPair(index)
+        const x = (cols.indexOf(pair.to) + 1) * canvas.cw
+        const y = (rows.indexOf(pair.from) + 1) * canvas.ch
+        canvas.contentX = Math.max(0, Math.min(x, Math.max(canvas.contentX, x + canvas.cw - canvas.width)))
+        canvas.contentY = Math.max(0, Math.min(y, Math.max(canvas.contentY, y + canvas.ch - canvas.height)))
+    }
     function pinId(side,index) { return "J"+side+"-"+String(index+1).padStart(3,"0") }
     function pinOptions(side) {
         let result = []
@@ -85,10 +121,11 @@ ApplicationWindow {
         }
         return result
     }
-    function showPins() {
+    function showPins(pin) {
         if (!apply()) return
         backend.clearMessage()
         pins.populate()
+        pins.targetPin = pin || pair.from || ""
         pins.open()
     }
     function showReview() {
@@ -104,16 +141,14 @@ ApplicationWindow {
     }
     function chooseFile() { if (apply()) backend.choose() }
     function pretty(pin) {return (labels[pin] || pin || "")}
-    function cellId(r,c) {return doc.ids ? doc.ids[rows[r]+"-"+cols[c]] : undefined}
+    function cellKey(r,c) {return rows[r]+"-"+cols[c]}
+    function cellId(r,c) {return doc.ids ? doc.ids[cellKey(r,c)] : undefined}
     function moveBy(dr,dc) {
         let r=rows.indexOf(pair.from)+dr, c=cols.indexOf(pair.to)+dc
         while (r>=0 && c>=0 && r<rows.length && c<cols.length) {
             let i=cellId(r,c)
             if (i !== undefined) {
-                selectPair(i)
-                const x=(c+1)*canvas.cw, y=(r+1)*canvas.ch
-                canvas.contentX=Math.max(0,Math.min(x,Math.max(canvas.contentX,x+canvas.cw-canvas.width)))
-                canvas.contentY=Math.max(0,Math.min(y,Math.max(canvas.contentY,y+canvas.ch-canvas.height)))
+                revealPair(i)
                 return
             }
             r+=dr
@@ -123,11 +158,16 @@ ApplicationWindow {
     Component.onCompleted: reset()
     Connections {
         target: backend
-        function onChanged() { win.reset() }
+        function onChanged() {
+            if (win.selected >= win.pairs.length) win.selected = 0
+            win.reset()
+        }
+        function onComparisonReady(result) { differences.show(result, false) }
         function onNamesReady(input) {
             if (pins.opened) copyNames.start(input)
         }
         function onLoaded() {
+            if (bulk.active) bulk.cancel()
             win.selected=0
             canvas.contentX=0
             canvas.contentY=0
@@ -143,7 +183,7 @@ ApplicationWindow {
     }
     onClosing: close => {
         if (forceQuit) return
-        if (wireEditor.visible || netEditor.visible || pins.visible || review.visible || help.visible) {close.accepted=false; return}
+        if (win.blocked) {close.accepted=false; return}
         if (backend.dirty || pending) {
             close.accepted=false
             quitting=true
@@ -152,11 +192,16 @@ ApplicationWindow {
     }
 
     Shortcut { sequence: "Ctrl+O"; enabled: !win.blocked; onActivated: win.chooseFile() }
+    Shortcut { sequence: "Ctrl+N"; enabled: !win.blocked; onActivated: win.startMatrix(true) }
+    Shortcut { sequence: "Ctrl+D"; enabled: compareButton.visible && compareButton.enabled && !win.blocked; onActivated: backend.chooseComparison() }
+    Shortcut { sequence: "Ctrl+B"; enabled: win.loaded && !win.blocked; onActivated: win.startBulk() }
+    Shortcut { sequence: "Escape"; enabled: bulk.active && !differences.visible; onActivated: bulk.cancel() }
+    Shortcut { sequence: "Ctrl+A"; enabled: win.loaded && canvas.activeFocus && (bulk.active ? !differences.visible : !win.blocked); onActivated: bulk.active ? bulk.selectKind("") : win.startBulk("") }
     Shortcut { sequence: "Ctrl+S"; enabled: win.editable && !win.blocked; onActivated: win.showReview() }
     Shortcut {
         sequence: "Ctrl+E"
-        enabled: (win.hipot || !!win.doc.canEditNets) && win.editable && !win.blocked
-        onActivated: win.standalone ? netEditor.start() : wireEditor.start()
+        enabled: (win.loaded || win.hipot || !!win.doc.canEditNets) && win.editable && !win.blocked
+        onActivated: win.loaded ? win.startMatrix(false) : win.standalone ? netEditor.start() : wireEditor.start()
     }
     Shortcut { sequence: "Ctrl+L"; enabled: win.editable && !win.blocked; onActivated: win.showPins() }
     Shortcut { sequence: "Ctrl+Z"; enabled: !win.blocked && !(win.hipot && win.pending && hvScroll.activeFocus) && !expected.activeFocus && !tolerance.activeFocus && !settle.activeFocus; onActivated: win.undo() }
@@ -166,56 +211,6 @@ ApplicationWindow {
     Shortcut { sequence: "F1"; enabled: !win.blocked; onActivated: help.open() }
     Shortcut { sequence: "Ctrl+?"; enabled: !win.blocked; onActivated: help.open() }
 
-    component Txt: Label {
-        color: win.fg
-        font.pixelSize: 14
-        textFormat: Text.PlainText
-        elide: Text.ElideRight
-        verticalAlignment: Text.AlignVCenter
-    }
-    component ActionBtn: Button {
-        id: btn
-        property bool primary: false
-        property bool quiet: false
-        implicitHeight: 36
-        topInset: 0
-        bottomInset: 0
-        horizontalPadding: 15
-        hoverEnabled: true
-        opacity: enabled ? 1 : 0.4
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            radius: Math.min(theme.radius,6)
-            color: btn.primary ? win.accent : Qt.alpha(win.fg, btn.hovered ? 0.13 : btn.quiet ? 0 : 0.06)
-            border.width: btn.primary || btn.quiet ? 0 : 1
-            border.color: win.edge
-            opacity: btn.down ? 0.75 : 1
-        }
-        contentItem: Txt {
-            text: btn.text
-            font.weight: Font.DemiBold
-            color: btn.primary ? theme.accentForeground : win.fg
-            horizontalAlignment: Text.AlignHCenter
-        }
-    }
-    component Field: TextField {
-        id: field
-        implicitHeight: 39
-        topPadding: 4
-        bottomPadding: 4
-        leftPadding: 10
-        rightPadding: 10
-        font.pixelSize: 15
-        font.family: "monospace"
-        selectByMouse: true
-        color: win.fg
-        background: Rectangle {
-            color: win.color
-            radius: Math.min(4,theme.radius)
-            border.color: field.activeFocus ? win.accent : win.edge
-        }
-        onActiveFocusChanged: if (activeFocus) selectAll()
-    }
     component NumberBox: Field {
         Layout.fillWidth: true
         onTextEdited: win.pending=true
@@ -260,22 +255,6 @@ ApplicationWindow {
         }
         Txt {Layout.preferredWidth: 32; color: win.muted; text: entry.unit}
     }
-    component Panel: Popup {
-        modal: true
-        focus: true
-        anchors.centerIn: Overlay.overlay
-        width: Math.min(win.width-56,620)
-        padding: 24
-        closePolicy: Popup.CloseOnEscape
-        background: Rectangle {color: win.surface; radius: theme.radius; border.color: win.edge}
-        Overlay.modal: Rectangle {color: "#97000000"}
-        contentItem.LayoutMirroring.enabled: win.rtl
-        contentItem.LayoutMirroring.childrenInherit: true
-    }
-    component Heading: Txt {font.pixelSize: 21; font.weight: Font.DemiBold}
-    component Hint: Txt {Layout.fillWidth: true; color: win.muted; wrapMode: Text.Wrap; elide: Text.ElideNone; font.pixelSize: 13}
-    component Rule: Rectangle {color: win.edge; Layout.fillWidth: true; implicitHeight: 1}
-    component Tag: Txt {font.pixelSize: 12; font.weight: Font.DemiBold; color: win.muted}
     component Legend: RowLayout {
         required property color ink
         required property string caption
@@ -296,22 +275,36 @@ ApplicationWindow {
                 Layout.leftMargin: 22
                 Layout.rightMargin: 22
                 Layout.preferredHeight: 70
-                spacing: 10
+                spacing: win.width < 960 ? 5 : 10
                 Image {source: "qrc:/wirebench.svg"; sourceSize: Qt.size(29,29)}
                 Txt {text: "Wirebench"; visible: !win.doc.file || win.width>=960; font.pixelSize: 19; font.bold: true}
                 Txt {
                     Layout.fillWidth: true
                     Layout.leftMargin: 8
+                    Layout.minimumWidth: 0
                     text: (backend.dirty || win.pending ? "●   " : "")+(win.doc.file || "")
                     color: win.muted
                     elide: Text.ElideMiddle
                 }
-                ActionBtn {text: qsTr("Open"); onClicked: win.chooseFile()}
-                ActionBtn {text: qsTr("Undo"); quiet: true; horizontalPadding: 7; visible: win.editable; enabled: backend.canUndo || win.pending; onClicked: win.undo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Undo")}
-                ActionBtn {text: qsTr("Redo"); quiet: true; horizontalPadding: 7; visible: win.editable; enabled: backend.canRedo && !win.pending; onClicked: backend.redo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Redo")}
-                ActionBtn {text: qsTr("Pin names"); visible: win.loaded || win.standalone; onClicked: win.showPins()}
-                ActionBtn {text: qsTr("Review & export"); visible: win.editable; primary: true; onClicked: win.showReview()}
-                ActionBtn {text: "?"; quiet: true; onClicked: help.open()}
+                ActionBtn {objectName: "newProgram"; text: qsTr("New"); visible: !bulk.active; onClicked: win.startMatrix(true)}
+                ActionBtn {text: qsTr("Open"); visible: !bulk.active; onClicked: win.chooseFile()}
+                ActionBtn {
+                    id: compareButton
+                    objectName: "compare"
+                    text: qsTr("Compare…")
+                    visible: !!win.doc.file && !bulk.active
+                    enabled: !win.pending
+                    onClicked: backend.chooseComparison()
+                    ToolTip.visible: compareHover.hovered && win.pending
+                    ToolTip.text: qsTr("Apply or reset the pending edit before comparing.")
+                    HoverHandler {id: compareHover}
+                }
+                ActionBtn {text: qsTr("Undo"); quiet: true; horizontalPadding: 7; visible: win.editable && !bulk.active; enabled: backend.canUndo || win.pending; onClicked: win.undo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Undo")}
+                ActionBtn {text: qsTr("Redo"); quiet: true; horizontalPadding: 7; visible: win.editable && !bulk.active; enabled: backend.canRedo && !win.pending; onClicked: backend.redo(); ToolTip.visible: hovered; ToolTip.text: qsTr("Redo")}
+                ActionBtn {text: qsTr("Pin names"); visible: (win.loaded || win.standalone) && !bulk.active; onClicked: win.showPins()}
+                ActionBtn {text: qsTr("Review & export"); visible: win.editable && !bulk.active; primary: true; onClicked: win.showReview()}
+                ActionBtn {text: "?"; quiet: true; horizontalPadding: 6; visible: !bulk.active; onClicked: help.open()}
+                ActionBtn {objectName: "cancelBulk"; text: qsTr("Cancel bulk edit"); visible: bulk.active; onClicked: bulk.cancel()}
             }
             Rule {}
             Item {
@@ -325,12 +318,12 @@ ApplicationWindow {
                     Image {source: "qrc:/wirebench.svg"; sourceSize: Qt.size(60,60); Layout.alignment: Qt.AlignHCenter}
                     Heading {text: qsTr("Edit a Cirris program"); Layout.alignment: Qt.AlignHCenter; font.pixelSize: 27}
                     Hint {text: qsTr("Open a Learn or 4250 DC HiPot .txt file, or a standalone .wir program."); font.pixelSize: 16; horizontalAlignment: Text.AlignHCenter}
-                    ActionBtn {
+                    RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: 8
-                        text: qsTr("Open program")
-                        primary: true
-                        onClicked: backend.choose()
+                        spacing: 12
+                        ActionBtn {text: qsTr("Open program"); primary: true; onClicked: backend.choose()}
+                        ActionBtn {objectName: "newBlank"; text: qsTr("New resistance program"); onClicked: win.startMatrix(true)}
                     }
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
@@ -388,8 +381,11 @@ ApplicationWindow {
                                 required property var modelData
                                 required property int index
                                 width: standaloneNets.width - 12
+                                objectName: "netRow-" + index
                                 height: Math.max(44,netPoints.implicitHeight + 22)
-                                color: index%2 ? "transparent" : win.surface
+                                color: netHover.hovered ? Qt.alpha(win.teal, 0.10) : index%2 ? "transparent" : win.surface
+                                HoverHandler {id: netHover; cursorShape: Qt.PointingHandCursor}
+                                TapHandler {onTapped: netEditor.start(parent.index)}
                                 radius: 4
                                 Txt {
                                     id: netNumber
@@ -487,6 +483,8 @@ ApplicationWindow {
                     ListView {
                         id: netList
                         objectName: "hipotNets"
+                        Keys.onReturnPressed: event => { if (!event.isAutoRepeat && win.editable) wireEditor.start() }
+                        Keys.onEnterPressed: event => { if (!event.isAutoRepeat && win.editable) wireEditor.start() }
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
@@ -499,6 +497,7 @@ ApplicationWindow {
                             required property int index
                             required property var modelData
                             width: netList.width - 12
+                            objectName: "hipotNet-" + index
                             height: Math.max(43,pinLine.implicitHeight + 20)
                             radius: Math.min(4,theme.radius)
                             color: ListView.isCurrentItem && netList.activeFocus ? Qt.alpha(win.blue,0.11)
@@ -523,7 +522,10 @@ ApplicationWindow {
                                 wrapMode: Text.Wrap
                                 text: parent.modelData.map(pin => win.labels[pin] ? pin+" ("+win.labels[pin]+")" : pin).join("    ·    ")
                             }
-                            TapHandler { onTapped: { netList.currentIndex = parent.index; netList.forceActiveFocus() } }
+                            TapHandler {
+                                onTapped: { netList.currentIndex = parent.index; netList.forceActiveFocus() }
+                                onDoubleTapped: if (win.editable) wireEditor.start()
+                            }
                         }
                     }
                     Rule {}
@@ -611,14 +613,20 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillHeight: true
                     Layout.fillWidth: true
-                    Layout.margins: 24
-                    spacing: 14
+                    Layout.minimumWidth: 0
+                    Layout.margins: win.compact ? 16 : 24
+                    spacing: win.compact ? 10 : 14
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.minimumHeight: 36
                         Heading {text: qsTr("Resistance matrix"); Layout.fillWidth: true}
-                        Tag {text: qsTr("%1 checks").arg(win.pairs.length)}
+                        Tag {visible: win.width >= 1020 || bulk.active; text: qsTr("%1 checks").arg(win.pairs.length)}
+                        ActionBtn {objectName: "addChecks"; text: qsTr("Add checks…"); visible: !bulk.active; primary: !win.hasChecks; onClicked: win.startMatrix(false)}
+                        ActionBtn {objectName: "startBulk"; text: qsTr("Bulk edit"); visible: !bulk.active; onClicked: win.startBulk()}
                     }
-                    Hint {text: qsTr("J1 rows  ×  J2 columns     /     Expected resistance in Ω")}
+                    Hint {text: bulk.active ? qsTr("Click a header to toggle a row or column. Enter previews changes.")
+                                           : win.doc.missing ? qsTr("Click a dash to add a check. Drag to select a rectangle.")
+                                                             : qsTr("J1 rows  ×  J2 columns     /     Drag to select a rectangle.")}
                     Flickable {
                         id: canvas
                         objectName: "canvas"
@@ -629,17 +637,24 @@ ApplicationWindow {
                         clip: true
                         focus: true
                         boundsBehavior: Flickable.StopAtBounds
-                        readonly property int cw: Math.min(100,Math.max(42,Math.floor((width-6)/(win.cols.length+1))))
-                        readonly property int ch: Math.min(58,Math.max(27,Math.floor((height-6)/(win.rows.length+1))))
+                        readonly property int cw: Math.min(100,Math.max(35,Math.floor((width-6)/(win.cols.length+1))))
+                        readonly property int ch: Math.min(58,Math.max(24,Math.floor((height-6)/(win.rows.length+1))))
                         contentWidth: (win.cols.length+1)*cw
                         contentHeight: (win.rows.length+1)*ch
                         ScrollBar.vertical: ScrollBar {}
                         ScrollBar.horizontal: ScrollBar {}
-                        Keys.onLeftPressed: win.moveBy(0,-1)
-                        Keys.onRightPressed: win.moveBy(0,1)
-                        Keys.onUpPressed: win.moveBy(-1,0)
-                        Keys.onDownPressed: win.moveBy(1,0)
-                        Keys.onReturnPressed: expected.forceActiveFocus()
+                        Keys.onLeftPressed: if (!bulk.active) win.moveBy(0,-1)
+                        Keys.onRightPressed: if (!bulk.active) win.moveBy(0,1)
+                        Keys.onUpPressed: if (!bulk.active) win.moveBy(-1,0)
+                        Keys.onDownPressed: if (!bulk.active) win.moveBy(1,0)
+                        function editSelection(event) {
+                            if (event.isAutoRepeat) return
+                            if (bulk.active) bulk.submit()
+                            else if (win.hasChecks) expected.forceActiveFocus()
+                            else win.startMatrix(false)
+                        }
+                        Keys.onReturnPressed: event => editSelection(event)
+                        Keys.onEnterPressed: event => editSelection(event)
                         Repeater {
                             model: (win.rows.length+1)*(win.cols.length+1)
                             delegate: Rectangle {
@@ -650,9 +665,11 @@ ApplicationWindow {
                                 readonly property bool header: r<0 || c<0
                                 readonly property string pin: (r<0 ? win.cols[c] : win.rows[r]) || ""
                                 readonly property var ix: header ? undefined : win.cellId(r,c)
+                                objectName: "cell-" + r + "-" + c
                                 readonly property var entry: win.pairs[ix] || ({})
-                                readonly property bool active: ix===win.selected
-                                readonly property bool cross: win.rows[r]===win.pair.from || win.cols[c]===win.pair.to
+                                readonly property bool active: !header && (bulk.active ? bulk.selected.has(win.cellKey(r,c)) : ix===win.selected)
+                                readonly property bool preserved: active && bulk.active && bulk.keepExisting && ix!==undefined
+                                readonly property bool cross: win.hasChecks && !bulk.active && (win.rows[r]===win.pair.from || win.cols[c]===win.pair.to)
                                 readonly property color ink: entry.kind==="continuity" ? win.teal : entry.kind==="resistance" ? win.blue : win.fg
                                 x: (c+1)*canvas.cw
                                 y: (r+1)*canvas.ch
@@ -660,9 +677,11 @@ ApplicationWindow {
                                 height: canvas.ch-3
                                 radius: Math.min(theme.radius,4)
                                 color: header ? (cross ? Qt.alpha(win.accent,0.22) : "transparent") :
-                                    active ? win.accent : Qt.alpha(ink,hover.hovered ? 0.33 : entry.kind==="open" ? (cross ? 0.115 : 0.044) : 0.17)
-                                border.width: !header && (entry.edited || hover.hovered) ? 1 : 0
-                                border.color: entry.edited ? win.warning : win.fg
+                                    active && !preserved ? (bulk.active ? Qt.alpha(win.accent, hover.hovered ? 0.42 : 0.25) : win.accent) :
+                                    ix===undefined ? Qt.alpha(win.fg,hover.hovered ? 0.17 : 0.055) :
+                                    Qt.alpha(ink,hover.hovered ? 0.33 : entry.kind==="open" ? (cross ? 0.115 : 0.044) : 0.17)
+                                border.width: !header && (preserved || entry.edited || hover.hovered) ? 1 : 0
+                                border.color: preserved ? win.accent : entry.edited ? win.warning : win.fg
                                 Txt {
                                     anchors.fill: parent
                                     anchors.margins: 1
@@ -672,28 +691,59 @@ ApplicationWindow {
                                     horizontalAlignment: Text.AlignHCenter
                                     fontSizeMode: Text.Fit
                                     minimumPixelSize: 9
-                                    color: tile.active ? theme.accentForeground : tile.header ? (tile.cross ? win.accent : win.muted) :
+                                    color: tile.active && !tile.preserved ? (bulk.active ? win.fg : theme.accentForeground) : tile.header ? (tile.cross ? win.accent : win.muted) :
+                                            tile.ix===undefined ? (hover.hovered && !bulk.active ? win.teal : win.muted) :
                                             tile.entry.kind==="open" ? Qt.alpha(win.fg,0.4) : tile.ink
                                     text: {
                                         if (tile.header) return tile.pin==="" ? "Ω" : (win.labels[tile.pin] || "").length>7 ? tile.pin.slice(-2)+"*" : win.labels[tile.pin] || tile.pin.slice(-2)
-                                        if (tile.ix===undefined) return "—"
+                                        if (tile.entry.expected === undefined) return hover.hovered && !bulk.active ? "+" : "—"
                                         if (tile.entry.kind==="open") return "·"
                                         const ohms=Number(tile.entry.expected)
                                         const raw=ohms>=1000 ? (ohms/1000)+"k" : tile.entry.expected
                                         return raw.length>6 ? tile.entry.expected.length<=6 ? tile.entry.expected : "≈"+ohms.toPrecision(2) : raw
                                     }
                                 }
-                                HoverHandler {id: hover; cursorShape: tile.header || tile.ix!==undefined ? Qt.PointingHandCursor : Qt.ArrowCursor}
-                                TapHandler {onTapped: if (tile.header) win.showPins(); else win.selectPair(tile.ix)}
+                                HoverHandler {id: hover; cursorShape: Qt.PointingHandCursor}
+                                MouseArea {
+                                    anchors.fill: parent
+                                    property bool sweeping: false
+                                    property point last
+                                    property var initial
+                                    onPressed: mouse => {
+                                        sweeping = false
+                                        last = Qt.point(tile.c, tile.r)
+                                        // Touch drags still pan the Flickable.
+                                        preventStealing = !tile.header && mouse.source === Qt.MouseEventNotSynthesized
+                                    }
+                                    onPositionChanged: mouse => {
+                                        if (!pressed || !preventStealing) return
+                                        const col = Math.floor((tile.x + mouse.x) / canvas.cw) - 1
+                                        const row = Math.floor((tile.y + mouse.y) / canvas.ch) - 1
+                                        if (col < 0 || row < 0 || col >= win.cols.length || row >= win.rows.length ||
+                                                (col === last.x && row === last.y)) return
+                                        if (!sweeping) {
+                                            if (!bulk.active) win.startBulk()
+                                            if (!bulk.active) return
+                                            sweeping = true
+                                            initial = bulk.cells.slice()
+                                        }
+                                        last = Qt.point(col, row)
+                                        bulk.drag(Qt.point(tile.c, tile.r), last, initial)
+                                    }
+                                    onReleased: if (sweeping) bulk.focusValues()
+                                    onClicked: mouse => { if (!sweeping) win.matrixClick(tile.r, tile.c, mouse.modifiers) }
+                                }
                                 ToolTip.visible: hover.hovered && tile.pin!==""
                                 ToolTip.delay: 280
-                                ToolTip.text: header ? pin+"  "+(win.labels[pin] || "") : ix===undefined ? qsTr("No check") :
+                                ToolTip.text: header ? pin+"  "+(win.labels[pin] || "") : ix===undefined ?
+                                    (bulk.active ? qsTr("No check") : qsTr("Add %1 → %2").arg(win.rows[r] || "").arg(win.cols[c] || "")) :
                                     win.pretty(entry.from)+" → "+win.pretty(entry.to)+"    "+entry.description
                             }
                         }
                     }
                     Flow {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.preferredHeight: implicitHeight
                         spacing: 14
                         Legend {ink: win.teal; caption: qsTr("%1 continuity").arg(win.doc.continuity || 0)}
@@ -712,9 +762,40 @@ ApplicationWindow {
                         anchors.fill: parent
                         clip: true
                         contentWidth: availableWidth
-                        contentHeight: details.implicitHeight + 44
+                        contentHeight: bulk.active ? bulk.implicitHeight + 2*bulk.y
+                                                   : (win.hasChecks ? details.implicitHeight : emptyGrid.implicitHeight) + 44
+                        ColumnLayout {
+                            id: emptyGrid
+                            visible: win.loaded && !win.hasChecks && !bulk.active
+                            x: 22
+                            y: 22
+                            width: inspector.availableWidth - 44
+                            spacing: 16
+                            Tag {text: qsTr("BLANK GRID")}
+                            Heading {Layout.fillWidth: true; text: qsTr("%1 pins  ×  %2 sockets").arg(win.rows.length).arg(win.cols.length)}
+                            Hint {text: qsTr("Click a cell for one measurement. Use Add checks for ranges or matching pin numbers.")}
+                            ActionBtn {Layout.fillWidth: true; text: qsTr("Add checks…"); primary: true; onClicked: win.startMatrix(false)}
+                            ActionBtn {objectName: "fillEmpty"; Layout.fillWidth: true; text: qsTr("Fill empty cells"); onClicked: win.startBulk("empty")}
+                            ActionBtn {Layout.fillWidth: true; text: qsTr("Pin names"); onClicked: win.showPins()}
+                            Rule {}
+                            Hint {text: qsTr("A dash means unmeasured. Only an explicit INF creates an open check.")}
+                        }
+                        BulkEditor {
+                            id: bulk
+                            visible: active
+                            x: 22
+                            y: win.compact ? 10 : 22
+                            width: inspector.availableWidth-44
+                            onActiveChanged: inspector.contentItem.contentY = 0
+                            onReview: changes => differences.show(changes, true)
+                            onFinished: first => {
+                                canvas.forceActiveFocus()
+                                if (first >= 0) Qt.callLater(win.revealPair, first)
+                            }
+                        }
                         ColumnLayout {
                             id: details
+                            visible: win.hasChecks && !bulk.active
                             x: 22
                             y: 22
                             width: inspector.availableWidth-44
@@ -805,6 +886,19 @@ ApplicationWindow {
         }
     }
     // DIALOGS
+    MatrixPanel {
+        id: matrixPanel
+        onAdded: index => Qt.callLater(win.revealPair, index)
+    }
+    ChangePanel {
+        id: differences
+        onConfirmed: if (bulk.commit()) close()
+        onClosed: if (differences.bulk && !bulk.active) canvas.forceActiveFocus()
+    }
+    TemplatePanel {
+        id: templates
+        onPicked: input => copyNames.start(input)
+    }
     Panel {
         id: netEditor
         objectName: "netEditor"
@@ -812,17 +906,33 @@ ApplicationWindow {
         height: Math.min(win.height-64,650)
         readonly property var draft: netInput.text.split("\n")
         readonly property var preview: visible ? backend.previewNets(draft) : ({})
-        function start() {
+        property int startLine: 0
+        Shortcut {
+            sequences: ["Ctrl+Return", "Ctrl+Enter"]
+            autoRepeat: false
+            enabled: netEditor.opened && netEditor.activeFocus && applyNets.enabled
+            onActivated: applyNets.clicked()
+        }
+        function start(line = 0) {
             backend.clearMessage()
             netInput.text = win.doc.netRows.join("\n")
-            netInput.cursorPosition = 0
+            startLine = line
             open()
         }
-        onOpened: { netInput.forceActiveFocus(); draftScroll.contentItem.contentY = 0 }
+        onOpened: {
+            netInput.forceActiveFocus()
+            const offset = startLine ? win.doc.netRows.slice(0, startLine).join("\n").length + 1 : 0
+            netInput.cursorPosition = offset
+            draftScroll.contentItem.contentY = Math.max(0, Math.min(netInput.cursorRectangle.y - 12,
+                netInput.height - draftScroll.availableHeight))
+        }
         ColumnLayout {
             anchors.fill: parent
             spacing: 12
-            Heading {text: qsTr("Edit nets")}
+            RowLayout {
+                Heading {Layout.fillWidth: true; text: qsTr("Edit nets")}
+                Tag {text: qsTr("Ctrl + Enter to apply")}
+            }
             Hint {text: qsTr("Enter one net per line. Start with its number, then list the pins separated by spaces. Add or remove lines to change groups.")}
             RowLayout {
                 Layout.fillWidth: true
@@ -922,6 +1032,7 @@ ApplicationWindow {
                 Item {Layout.fillWidth: true}
                 ActionBtn {text: qsTr("Cancel"); onClicked: netEditor.close()}
                 ActionBtn {
+                    id: applyNets
                     objectName: "applyStandaloneNets"
                     text: qsTr("Apply nets")
                     primary: true
@@ -934,6 +1045,7 @@ ApplicationWindow {
     Panel {
         id: wireEditor
         objectName: "wireEditor"
+        enterButton: firstPin.popup.visible || secondPin.popup.visible ? null : applyWires
         width: Math.min(win.width-42,1000)
         height: Math.min(win.height-42,660)
         padding: 20
@@ -956,8 +1068,10 @@ ApplicationWindow {
             draft = win.doc.wires.slice()
             preview = {}
             stageError = ""
-            steps.currentIndex = 0
-            select(0)
+            const net = win.doc.nets[netList.currentIndex] || []
+            const first = draft.findIndex(wire => wire.split(",").every(pin => net.includes(pin)))
+            steps.currentIndex = Math.max(first, 0)
+            select(steps.currentIndex)
             open()
         }
         function stage(action) {
@@ -982,7 +1096,7 @@ ApplicationWindow {
             steps.positionViewAtIndex(i,ListView.Contain)
             wireChanges.positionViewAtBeginning()
         }
-        onOpened: {steps.positionViewAtBeginning(); steps.forceActiveFocus()}
+        onOpened: {steps.positionViewAtIndex(steps.currentIndex, ListView.Contain); steps.forceActiveFocus()}
         onClosed: backend.clearMessage()
         ColumnLayout {
             anchors.fill: parent
@@ -1149,6 +1263,7 @@ ApplicationWindow {
                 Hint {color: win.warning; text: qsTr("Check the resulting nets against the wiring drawing.")}
                 ActionBtn {text: qsTr("Cancel"); onClicked: wireEditor.close()}
                 ActionBtn {
+                    id: applyWires
                     objectName: "applyWires"
                     text: qsTr("Apply wires")
                     primary: true
@@ -1161,6 +1276,8 @@ ApplicationWindow {
     Panel {
         id: pins
         objectName: "pins"
+        property string targetPin: ""
+        enterButton: copyNames.visible || templates.visible ? null : applyPinNames
         width: Math.min(win.width-48,740)
         height: Math.min(win.height-56,760)
         closePolicy: Popup.NoAutoClose
@@ -1174,6 +1291,7 @@ ApplicationWindow {
         function fill() {
             for (let i=0;i<fields.count;i++) {
                 let slot=pins.slotAt(i)
+                if (win.hasChecks && win.doc.unusedPins.includes(slot.pin)) continue
                 if (!slot.value.trim() && slot.pin && (!win.hipot || slot.wired)) slot.value="PIN"+slot.pin.slice(-2)+(i%2===0 ? "-P" : "-S")
             }
         }
@@ -1189,17 +1307,24 @@ ApplicationWindow {
             if (backend.updateNames(draft())) pins.close()
         }
         function cancel() {backend.clearMessage(); pins.close()}
-        Shortcut {sequence: "Escape"; enabled: pins.opened && !copyNames.visible; onActivated: pins.cancel()}
+        Shortcut {sequence: "Escape"; enabled: pins.opened && !copyNames.visible && !templates.visible; onActivated: pins.cancel()}
         onOpened: {
             namesView.contentY=0
-            const i=win.standalone ? (win.rows.length ? 0 : 1) : win.hipot ? 0 : win.rows.indexOf(win.pair.from)*2
-            if (i>=0) pins.slotAt(i).focusField()
+            let first = null
+            for (let i = 0; i < fields.count; ++i) {
+                const slot = pins.slotAt(i)
+                if (!slot.pin) continue
+                if (!first) first = slot
+                if (slot.pin === targetPin) { slot.focusField(); return }
+            }
+            if (first) first.focusField()
         }
         ColumnLayout {
             anchors.fill: parent
             spacing: 12
             RowLayout {
                 Heading {Layout.fillWidth: true; text: qsTr("Pin names")}
+                ActionBtn {objectName: "templates"; text: qsTr("Templates…"); onClicked: templates.start(pins.draft())}
                 ActionBtn {objectName: "copyFromFile"; text: qsTr("Copy from file…"); onClicked: backend.chooseNames()}
             }
             Hint {text: win.standalone
@@ -1254,11 +1379,7 @@ ApplicationWindow {
                                 objectName: "pin-"+slot.pin
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 34
-                                onAccepted: {
-                                    const next=pins.slotAt(slot.index+1)
-                                    if (next) next.focusField()
-                                    else pins.save()
-                                }
+                                onAccepted: pins.save()
                                 onActiveFocusChanged: if (activeFocus) {
                                     selectAll()
                                     namesView.contentY=Math.max(0,Math.min(slot.y,Math.max(namesView.contentY,slot.y+slot.height-namesView.height)))
@@ -1271,15 +1392,16 @@ ApplicationWindow {
             Hint {visible: backend.message!==""; text: backend.message; color: win.warning}
             RowLayout {
                 ActionBtn {visible: !win.standalone; text: qsTr("Fill blanks with PIN numbers"); onClicked: pins.fill()}
-                Item {Layout.fillWidth: true}
+                Hint {text: qsTr("Tab to move   /   Enter to apply")}
                 ActionBtn {text: qsTr("Cancel"); onClicked: pins.cancel()}
-                ActionBtn {objectName: "applyNames"; text: qsTr("Apply names"); primary: true; onClicked: pins.save()}
+                ActionBtn {id: applyPinNames; objectName: "applyNames"; text: qsTr("Apply names"); primary: true; onClicked: pins.save()}
             }
         }
     }
     Panel {
         id: copyNames
         objectName: "copyNames"
+        enterButton: applyCopied
         width: Math.min(win.width-64,730)
         height: Math.min(win.height-72,630)
         property var source: ({})
@@ -1297,12 +1419,13 @@ ApplicationWindow {
             unusedPins.checked=false
             open()
         }
-        function stage() {
+        function stage(applyNow) {
             for (let i=0; i<fields.count; ++i) {
                 const slot=pins.slotAt(i)
                 if (plan.updates[slot.pin]) slot.value=plan.updates[slot.pin]
             }
             close()
+            if (applyNow) pins.save()
         }
         ColumnLayout {
             anchors.fill: parent
@@ -1358,10 +1481,17 @@ ApplicationWindow {
                 ActionBtn {text: qsTr("Cancel"); onClicked: copyNames.close()}
                 ActionBtn {
                     objectName: "useNames"
-                    text: qsTr("Use names")
+                    text: qsTr("Edit first")
+                    enabled: applyCopied.enabled
+                    onClicked: copyNames.stage(false)
+                }
+                ActionBtn {
+                    id: applyCopied
+                    objectName: "applyCopiedNames"
+                    text: qsTr("Apply names")
                     primary: true
                     enabled: !copyNames.plan.error && copyNames.entries.length>0
-                    onClicked: copyNames.stage()
+                    onClicked: copyNames.stage(true)
                 }
             }
         }
@@ -1369,15 +1499,17 @@ ApplicationWindow {
     Panel {
         id: review
         objectName: "review"
+        enterButton: exportButton
         readonly property var notices: [...(win.doc.netChanges || []),
+            ...(win.doc.unusedPins || []).map(pin => qsTr("No check uses %1. The text file omits unused positions.").arg(pin)),
             ...(win.doc.unusedLabels || []).map(pin => qsTr("Unconnected    %1 (%2)").arg(pin).arg(win.labels[pin] || ""))]
         readonly property var lines: [...notices, ...(win.doc.changes || []), ...(win.doc.labelChanges || [])]
         onOpened: changes.positionViewAtBeginning()
         width: Math.min(win.width-64,760)
-        height: Math.min(win.height-64,525)
+        height: Math.min(win.height-56,win.loaded ? 650 : 525)
         ColumnLayout {
             anchors.fill: parent
-            spacing: 15
+            spacing: win.loaded ? 10 : 15
             Heading {text: qsTr("Review changes")}
             Hint {
                 text: win.standalone ? qsTr("Standalone .wir    /    %1 net changes    /    %2 label changes").arg((win.doc.netChanges || []).length).arg((win.doc.changes || []).length) : win.hipot
@@ -1385,7 +1517,32 @@ ApplicationWindow {
                     : qsTr("%1 checks    /    %2 changes since opening").arg(win.pairs.length).arg(review.lines.length)
             }
             RowLayout {
-                visible: win.loaded
+                visible: win.loaded && !!win.doc.exampleSetup
+                Layout.fillWidth: true
+                Hint {
+                    color: win.warning
+                    text: qsTr("Example script. Export is for offline use until you copy a station setup from a compatible Learn file.")
+                }
+                ActionBtn {
+                    objectName: "useStationSetup"
+                    text: qsTr("Use station setup…")
+                    onClicked: backend.chooseSetup()
+                }
+            }
+            Hint {
+                visible: win.loaded && !win.doc.exampleSetup
+                text: qsTr("Component script") + "    " + (win.doc.componentScript || "")
+                font.family: "monospace"
+                maximumLineCount: 2
+                elide: Text.ElideMiddle
+            }
+            Hint {
+                visible: win.loaded && !!backend.message
+                color: win.warning
+                text: backend.message
+            }
+            RowLayout {
+                visible: win.hasChecks
                 Layout.fillWidth: true
                 Hint {
                     text: qsTr("Step labels changed    %1").arg((win.doc.labelChanges || []).length)
@@ -1396,6 +1553,11 @@ ApplicationWindow {
                     enabled: win.doc.differentLabels > 0
                     onClicked: backend.regenerateLabels()
                 }
+            }
+            Hint {
+                visible: win.loaded && win.doc.differentLabels > 0
+                color: win.warning
+                text: qsTr("%1 step labels differ from the calculated codes. Export keeps them unless you regenerate.").arg(win.doc.differentLabels || 0)
             }
             Rule {}
             ListView {
@@ -1433,11 +1595,15 @@ ApplicationWindow {
                       .arg(win.doc.safetySwitch ? qsTr("On") : qsTr("Off")) + "\n"
                       + qsTr("Start settings are unchanged. Check the nets, limits, fixture and safety interlock before use.")
             }
-            Hint {text: win.standalone ? qsTr("Export saves a new .wir copy. Verify the nets, labels and protection settings on the intended tester.") : qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release.")}
+            Hint {
+                color: win.doc.exportError ? win.warning : win.muted
+                text: win.doc.exportError || (win.standalone ? qsTr("Export saves a new .wir copy. Verify the nets, labels and protection settings on the intended tester.") : qsTr("Export saves a new .txt file locally. Verify the edited program on the station before release."))
+            }
             RowLayout {
+                Tag {visible: !!win.doc.added; color: win.teal; text: qsTr("%1 new checks").arg(win.doc.added || 0)}
                 Item {Layout.fillWidth: true}
                 ActionBtn {text: qsTr("Back"); onClicked: review.close()}
-                ActionBtn {text: qsTr("Export copy"); primary: true; onClicked: {review.close(); backend.exportCopy()}}
+                ActionBtn {id: exportButton; objectName: "exportCopy"; text: qsTr("Export copy"); primary: true; enabled: !win.doc.exportError; onClicked: {review.close(); backend.exportCopy()}}
             }
         }
     }
@@ -1463,14 +1629,20 @@ ApplicationWindow {
     Panel {
         id: help
         objectName: "help"
+        enterButton: closeHelp
         ColumnLayout {
             width: parent.width
-            spacing: 11
+            spacing: win.compact ? 6 : 10
             Heading {text: qsTr("Keyboard shortcuts")}
             Repeater {
-                model: [["Ctrl + O",qsTr("Open program")],["Ctrl + L",qsTr("Pin names")],
-                    ["Ctrl + E",win.standalone ? qsTr("Edit nets") : qsTr("Edit wires")],
-                    ["← ↑ ↓ →",qsTr("Move between checks")],["Enter",qsTr("Edit or apply a check")],
+                model: [["Ctrl + N",qsTr("New resistance program")],["Ctrl + O",qsTr("Open program")],["Ctrl + L",qsTr("Pin names")],
+                    ["Ctrl + D",qsTr("Compare programs")],["Ctrl + B",qsTr("Bulk edit")],
+                    ["Ctrl + A",qsTr("Select all cells in the matrix")],
+                    ["Ctrl / Shift + click",qsTr("Toggle a check or select a rectangle")],
+                    ["Ctrl + E",win.loaded ? qsTr("Add measurements") : win.standalone ? qsTr("Edit nets") : qsTr("Edit wires")],
+                    ["← ↑ ↓ →",qsTr("Move between checks")],["Enter",qsTr("Apply a dialog or edit a check")],
+                    ["Tab / Shift + Tab",qsTr("Next / previous field")],
+                    ["Ctrl + Enter",qsTr("Apply standalone net changes")],
                     ["Esc",qsTr("Cancel field edits or close a dialog")],
                     ["Ctrl + Z",qsTr("Undo")],["Ctrl + Shift + Z",qsTr("Redo")],
                     ["Ctrl + S",qsTr("Review & export")],["F1 / Ctrl + ?",qsTr("Keyboard shortcuts")],
@@ -1482,7 +1654,7 @@ ApplicationWindow {
                     Txt {Layout.fillWidth: true; text: parent.modelData[1]}
                 }
             }
-            ActionBtn {text: qsTr("Close"); Layout.alignment: Qt.AlignRight; onClicked: help.close()}
+            ActionBtn {id: closeHelp; text: qsTr("Close"); Layout.alignment: Qt.AlignRight; onClicked: help.close()}
         }
     }
 }

@@ -13,8 +13,14 @@ int cli(QStringList args) {
     QTextStream out(stdout), err(stderr);
     const bool json = args.removeAll("--json");
     const QString usage = "wirebench [open] [FILE]\nwirebench check FILE [--json]\n"
+                          "wirebench compare REFERENCE CURRENT [--json]\n"
+                          "wirebench new OUTPUT [--setup INPUT] ADDITIONS [--name PIN=SIGNAL] [--json]\n"
                           "wirebench export INPUT OUTPUT [--name PIN=SIGNAL] [--pair "
-                          "J1-001,J2-001,OHMS|INF,PERCENT,SECONDS] [--regenerate-labels] [--json]\n"
+                          "J1-001,J2-001,OHMS|INF,PERCENT,SECONDS] [ADDITIONS] [--regenerate-labels] [--json]\n"
+                          "  ADDITIONS: --add-pair J1-001,J2-001,OHMS|INF,PERCENT,SECONDS\n"
+                          "             --add-grid PINS,SOCKETS,OHMS|INF,PERCENT,SECONDS\n"
+                          "             --matching POSITIONS,OHMS|INF,PERCENT,SECONDS\n"
+                          "             --extend NEW_PINS,NEW_SOCKETS,OHMS|INF,PERCENT,SECONDS\n"
                           "wirebench hipot INPUT [--output NEW.txt] [--dw-voltage V] [--dw-current uA] "
                           "[--dw-dwell ms] [--ir-voltage V] [--ir-resistance MOhm] [--ir-time ms] "
                           "[--name PIN=SIGNAL] [--add-wire J1-PIN,J2-PIN] [--remove-wire J1-PIN,J2-PIN] "
@@ -47,6 +53,30 @@ int cli(QStringList args) {
             !dest.open(QIODevice::NewOnly | QIODevice::WriteOnly) || dest.write(source.readAll()) != source.size())
             return fail("Cannot install skill. Check for an existing SKILL.md.");
         out << (json ? "{\"installed\":true}" : path) << '\n';
+        return 0;
+    }
+    if (args.value(0) == "compare") {
+        if (args.size() != 3) return fail(usage);
+        Backend b;
+        if (!b.load(args[2], Backend::Mode::Auto)) return fail(b.message());
+        const auto result = b.compareWith(args[1]);
+        if (result.contains("error")) return fail(result["error"].toString());
+        if (json) {
+            out << QJsonDocument::fromVariant(result).toJson(QJsonDocument::Compact) << '\n';
+        } else {
+            out << args[1] << " → " << args[2] << '\n' << result["scope"].toString() << '\n';
+            out << (result["identical"].toBool() ? "Identical files" : "Files differ") << '\n';
+            for (const auto key : {"values", "names", "codes", "other"}) {
+                const auto items = result[key].toList();
+                if (items.isEmpty()) continue;
+                out << key << " (" << items.size() << ")\n";
+                for (const auto &item : items) {
+                    const auto row = item.toMap();
+                    out << row["field"].toString() << "    " << row["before"].toString()
+                        << " → " << row["after"].toString() << '\n';
+                }
+            }
+        }
         return 0;
     }
     if (args.value(0) == "wir" || args.value(0) == "copy-names") {
@@ -223,14 +253,21 @@ int cli(QStringList args) {
         }
         return 0;
     }
-    const bool write = args.value(0) == "export";
+    const bool create = args.value(0) == "new";
+    const bool write = create || args.value(0) == "export";
     if ((write && args.size() < 3) || (!write && (args.size() != 2 || args[0] != "check"))) return fail(usage);
+    const auto output = args.value(create ? 1 : 2);
     Backend b;
-    if (!b.load(args[1])) return fail(b.message());
+    if (!create && !b.load(args[1])) return fail(b.message());
     if (write) {
         QVariantMap names;
-        bool regenerate = false;
-        for (int i = 3; i < args.size();) {
+        bool regenerate = false, needGrid = create;
+        int i = create ? 2 : 3;
+        if (create && args.value(i) == "--setup") {
+            if (!b.load(args.value(i + 1))) return fail(b.message());
+            i += 2;
+        }
+        while (i < args.size()) {
             const auto option = args[i++];
             if (option == "--regenerate-labels" && !regenerate) {
                 regenerate = true;
@@ -241,19 +278,40 @@ int cli(QStringList args) {
                 auto pin = val.section('=', 0, 0);
                 if (names.contains(pin)) return fail("Repeated pin name.");
                 names[pin] = val.section('=', 1);
-            } else if (option == "--pair" && val.count(',') == 4) {
+            } else if (option == "--pair" && !needGrid && val.count(',') == 4) {
                 auto p = val.split(',');
                 if (!b.updatePair(b.current().index(p[0], p[1]), p[2], p[3], p[4])) return fail(b.message());
+            } else if (option == "--add-pair" || option == "--add-grid" || option == "--matching" || option == "--extend") {
+                auto p = val.split(',');
+                if (option == "--matching") p.prepend(p.value(0));
+                if (p.size() != 5 || (needGrid && option == "--extend")) return fail(usage);
+                if (option == "--add-pair") {
+                    static const QRegularExpression pair(R"(^J1-([0-9]{3}),J2-([0-9]{3})\z)");
+                    const auto match = pair.match(p[0] + "," + p[1]);
+                    if (!match.hasMatch()) return fail(usage);
+                    p[0] = match.captured(1);
+                    p[1] = match.captured(2);
+                }
+                if (needGrid) {
+                    if (!b.applyMatrix({{"mode", "blank"}, {"rows", p[0]}, {"columns", p[1]}}))
+                        return fail(b.message());
+                    needGrid = false;
+                }
+                const auto mode = option == "--extend" ? "extend" : option == "--matching" ? "matching" : "pairs";
+                if (!b.applyMatrix({{"mode", mode}, {"rows", p[0]}, {"columns", p[1]},
+                                    {"expected", p[2]}, {"tolerance", p[3]}, {"settle", p[4]}}))
+                    return fail(b.message());
             } else
                 return fail(usage);
         }
-        if (!b.updateNames(names) || (regenerate && !b.regenerateLabels()) || !b.save(args[2]))
+        if (needGrid) return fail(usage);
+        if (!b.updateNames(names) || (regenerate && !b.regenerateLabels()) || !b.save(output))
             return fail(b.message());
     }
     auto summary = b.view();
     summary.remove("ids");
     summary["count"] = b.current().checks.size();
-    if (write) summary["output"] = args[2];
+    if (write) summary["output"] = output;
     if (json)
         out << QJsonDocument::fromVariant(summary).toJson(QJsonDocument::Compact) << '\n';
     else {
@@ -263,6 +321,7 @@ int cli(QStringList args) {
             << summary["unnamed"].toInt() << " unnamed pins, " << summary["missing"].toInt()
             << " missing pairs in grid\n";
         if (write) {
+            if (summary["exampleSetup"].toBool()) out << "Example script. For offline use only.\n";
             out << summary["labelChanges"].toStringList().size() << " step labels changed\n";
             out << b.message() << '\n';
         }

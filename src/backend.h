@@ -3,6 +3,7 @@
 #include "hipot.h"
 #include "wirelist.h"
 #include "filepicker.h"
+#include <optional>
 #include <variant>
 
 class Backend : public QObject {
@@ -13,7 +14,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)
   public:
-    explicit Backend(FilePicker *picker = nullptr);
+    explicit Backend(FilePicker *picker = nullptr, const QString &templatesDirectory = {});
     QVariantMap view() const;
     QString message() const { return notice; }
     bool dirty() const { return !history.isEmpty() && documentBytes() != saved; }
@@ -24,7 +25,16 @@ class Backend : public QObject {
     bool load(const QString &path, Mode mode = Mode::LowVoltage);
     bool save(const QString &path);
     Q_INVOKABLE void choose();
+    Q_INVOKABLE void chooseComparison();
+    QVariantMap compareWith(const QString &referencePath) const;
     Q_INVOKABLE void chooseNames();
+    Q_INVOKABLE void chooseSetup();
+    Q_INVOKABLE QVariantMap previewMatrix(const QVariantMap &options) const;
+    Q_INVOKABLE bool applyMatrix(const QVariantMap &options);
+    Q_INVOKABLE QStringList pinTemplates() const;
+    Q_INVOKABLE QString saveTemplate(const QString &title, const QVariantMap &draft) const;
+    Q_INVOKABLE QVariantMap readTemplate(const QString &title) const;
+    Q_INVOKABLE QString removeTemplate(const QString &title) const;
     Q_INVOKABLE QVariantMap previewNames(const QVariantMap &input, const QVariantMap &draft, bool replace,
                                          bool netnames, bool includeUnused) const;
     Q_INVOKABLE void confirmOpen();
@@ -42,6 +52,10 @@ class Backend : public QObject {
     Q_INVOKABLE void redo();
     Q_INVOKABLE bool updateNames(const QVariantMap &names);
     Q_INVOKABLE bool updatePair(int i, QString expected, QString tolerance, QString settle);
+    Q_INVOKABLE QVariantMap previewPairs(const QList<int> &indices, const QVariantMap &fields,
+                                         const QStringList &empty = {}) const;
+    Q_INVOKABLE bool updatePairs(const QList<int> &indices, const QVariantMap &fields,
+                                 const QStringList &empty = {});
     Q_INVOKABLE bool regenerateLabel(int i);
     Q_INVOKABLE bool regenerateLabels();
     Q_INVOKABLE void clearMessage() { report({}); }
@@ -49,17 +63,26 @@ class Backend : public QObject {
     void changed();
     void loaded();
     void namesReady(const QVariantMap &input);
+    void comparisonReady(const QVariantMap &result);
     void messageChanged();
     void discardRequested();
 
   private:
+    using Document = std::variant<Program, HipotProgram, Wirelist>;
     bool report(const QString &msg);
     bool apply(const Program &next);
     void requestOpen(const QString &path);
+    void replaceDocument(const QString &path, const QByteArray &bytes, const Document &next);
+    QString prepareMatrix(Program &next, const QVariantMap &options, QVariantMap *preview) const;
+    bool lowVoltage() const { return !history.isEmpty() && std::holds_alternative<Program>(history.at(pos)); }
     FilePicker *chooser;
+    QString templatesDirectory;
+    QString templatePath(const QString &title) const;
+    QString preparePairs(Program &next, const QList<int> &indices, const QVariantMap &fields,
+                         const QStringList &empty) const;
     QString source, notice, pending;
+    std::optional<Program> pendingBlank;
     QByteArray saved, exporting;
-    using Document = std::variant<Program, HipotProgram, Wirelist>;
     QString prepareNames(Document &next, const QVariantMap &names) const;
     bool isStandalone() const { return !history.isEmpty() && std::holds_alternative<Wirelist>(history.at(pos)); }
     bool isHipot() const { return !history.isEmpty() && std::holds_alternative<HipotProgram>(history.at(pos)); }

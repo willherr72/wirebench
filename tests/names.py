@@ -70,6 +70,52 @@ class Names(unittest.TestCase):
         self.assertEqual(p.returncode, 0 if ok else 1, p)
         return json.loads(p.stdout if ok else p.stderr)
 
+    def test_compare_hipot_and_standalone(self):
+        self.call("hipot", hv, "--dw-voltage", "250", "--add-wire", "J1-001,J2-002",
+                  "--name", "J1-001=BUS", "--output", self.dst)
+        diff = self.call("compare", hv, self.dst)
+        self.assertFalse(diff["identical"])
+        self.assertEqual({row["field"] for row in diff["values"]}, {"DW_VOLTAGE", "WIRE"})
+        self.assertEqual(diff["names"], [{"field": "J1-001", "before": "", "after": "BUS-P"}])
+        self.assertEqual(diff["other"], [])
+        self.assertEqual(diff["codes"], [])
+        self.dst.write_bytes(hv.read_bytes().replace(b"COMPONENT_RESISTANCE , 5.00 MOhm",
+                                                     b"COMPONENT_RESISTANCE , 6.00 MOhm"))
+        diff = self.call("compare", hv, self.dst)
+        self.assertEqual(diff["values"], [{"field": "COMPONENT_RESISTANCE",
+                                           "before": "5.00 MOhm", "after": "6.00 MOhm"}])
+        self.call("wir", self.wir, "--set-net", "1=J1-001,J2-006", "--output", self.out)
+        diff = self.call("compare", self.wir, self.out)
+        self.assertEqual(diff["values"], [{"field": "Net 1", "before": "J1-001, J2-001",
+                                           "after": "J1-001, J2-006"}])
+        self.assertEqual(diff["names"], [])
+        self.out.write_bytes(named.replace(b"15 ohm", b"16 ohm"))
+        diff = self.call("compare", self.wir, self.out)
+        self.assertFalse(diff["identical"])
+        self.assertEqual(diff["values"], [])
+        self.assertIn("components", diff["scope"])
+        self.call("compare", hv, self.wir, ok=False)
+        self.assertEqual(self.wir.read_bytes(), named)
+
+    def test_compare_learn_preserves_imported_codes(self):
+        self.call("export", lv, self.dst, "--name", "J1-001=BUS")
+        edited = self.dst.with_name("edited.txt")
+        self.call("export", self.dst, edited, "--pair", "J1-001,J2-001,12,8,0.04")
+        diff = self.call("compare", self.dst, edited)
+        self.assertEqual(diff["values"], [{"field": "J1-001-J2-001", "before": "5 Ω  ±100%   0.03 s",
+                                           "after": "12 Ω  ±8%   0.04 s"}])
+        self.assertEqual(diff["codes"], [])
+        self.assertEqual(diff["names"], [])
+        self.assertTrue(self.call("compare", edited, edited)["identical"])
+
+    def test_compare_metadata_without_measurement_changes(self):
+        data = lv.read_bytes().replace(b"CoilCheck.cmp", b"Other.cmp").replace(b"\r\n", b"\n")
+        self.dst.write_bytes(data if b"\r\n" in lv.read_bytes() else data.replace(b"\n", b"\r\n"))
+        diff = self.call("compare", lv, self.dst)
+        self.assertFalse(diff["identical"])
+        self.assertEqual(diff["values"], [])
+        self.assertEqual({row["field"] for row in diff["other"]}, {"Component script", "Line endings"})
+
     def test_hipot_fill_vs_replace(self):
         args = ["copy-names", self.src, hv]
         result = self.call(*args)

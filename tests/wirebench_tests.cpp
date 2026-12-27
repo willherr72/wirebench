@@ -167,6 +167,49 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
     return found;
 }
 
+// Each window owns its picker, language, theme and template directory.
+struct TestWindow {
+    QTemporaryDir dir;
+    Translator translator{dir.filePath("language")};
+    Theme theme{dir.path()};
+    struct Picker : FilePicker {
+        QUrl input;
+        void openProgram() override {}
+        void openComparison() override { emit comparisonSelected(input); }
+        void openSetup() override { emit setupSelected(input); }
+        void openNames() override { emit namesSelected(input); }
+        void exportProgram(const QUrl &) override {}
+    } picker;
+    Backend backend{&picker, dir.filePath("templates")};
+    QStringList warnings;
+    QQmlApplicationEngine engine;
+    QQuickWindow *window = nullptr;
+
+    bool open() {
+        if (!dir.isValid()) return false;
+        QCoreApplication::installTranslator(&translator);
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError> &errors) {
+            for (const auto &error : errors) warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        if (engine.rootObjects().isEmpty()) return false;
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if (!window || !QTest::qWaitForWindowExposed(window)) return false;
+        window->requestActivate();
+        return QTest::qWaitForWindowActive(window);
+    }
+
+    void click(const QString &name, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        auto *button = item(window->contentItem(), name);
+        QVERIFY2(button && button->isVisible() && button->isEnabled(), qPrintable(name));
+        QTest::mouseClick(window, Qt::LeftButton, modifiers,
+                          button->mapToScene(button->boundingRect().center()).toPoint());
+    }
+};
+
 } // namespace
 
 class WirebenchTests : public QObject {
@@ -480,11 +523,300 @@ private slots:
         QCOMPARE(p.index("J1-001","J2-001"),-1);
     }
 
+    void bulkEditsPreviewAndUndoTogether() {
+        Backend b;
+        b.example();
+        const auto original = b.current().bytes();
+        const QVariantMap fields{{"settle", "0.06"}, {"tolerance", "20"}};
+        const auto preview = b.previewPairs({0, 1, 2, 2}, fields);
+        QCOMPARE(preview["values"].toList().size(), 2);
+        QCOMPARE(preview["codes"].toList().size(), b.current().checks.size());
+        QCOMPARE(b.current().bytes(), original);
+        QVERIFY(!b.canUndo());
+        QVERIFY(!b.updatePairs({0, 999}, fields));
+        QVERIFY(!b.updatePairs({0, 2}, {{"tolerance", "101"}}));
+        QVERIFY(!b.updatePairs({0, 2}, {}));
+        QVERIFY(!b.updatePairs({0}, {{"invalid", "20"}}));
+        QVERIFY(!b.previewPairs({0, 2}, {{"settle", "-1"}})["error"].toString().isEmpty());
+        QCOMPARE(b.current().bytes(), original);
+        QVERIFY(!b.canUndo());
+        QVERIFY(b.updatePairs({0, 1, 2}, fields));
+        QCOMPARE(b.current().checks.at(0).expected, "5");
+        QCOMPARE(b.current().checks.at(2).expected, "INF");
+        QCOMPARE(b.current().checks.at(2).settle, "0.06");
+        QCOMPARE(b.current().checks.at(3).settle, "0.03");
+        QCOMPARE(b.view()["edited"].toInt(), 2);
+        const auto edited = b.current().bytes();
+        QVERIFY(b.updatePairs({0, 1, 2}, fields));
+        b.undo();
+        QCOMPARE(b.current().bytes(), original);
+        QVERIFY(!b.dirty());
+        b.redo();
+        QCOMPARE(b.current().bytes(), edited);
+        QVERIFY(b.updatePairs({0, 5}, {{"expected", " inf "}}));
+        QCOMPARE(b.current().checks.at(5).expected, "INF");
+        b.undo();
+        QCOMPARE(b.current().bytes(), edited);
+        b.undo();
+        b.hipotExample();
+        QVERIFY(!b.updatePairs({0}, fields));
+    }
+
+    void compareDraftByPhysicalPair() {
+        Backend b;
+        b.example();
+        const auto ref = QStringLiteral(":/example.txt");
+        QVERIFY(b.compareWith(ref)["identical"].toBool());
+        QVERIFY(b.updateNames({{"J1-001", "BUS"}}));
+        QVERIFY(b.updatePairs({0, 2}, {{"settle", "0.08"}}));
+        const auto draft = b.current().bytes();
+        const auto diff = b.compareWith(ref);
+        QVERIFY(!diff["identical"].toBool());
+        QCOMPARE(diff["names"].toList().size(), 1);
+        QCOMPARE(diff["values"].toList().size(), 2);
+        QCOMPARE(diff["values"].toList().first().toMap()["field"].toString(), "J1-001-J2-001");
+        QCOMPARE(diff["codes"].toList().size(), b.current().checks.size());
+        QVERIFY(diff["other"].toList().isEmpty());
+        QVERIFY(b.compareWith(":/hipot-example.txt").contains("error"));
+        QCOMPARE(b.current().bytes(), draft);
+        QVERIFY(b.dirty());
+        b.undo();
+        QVERIFY(b.compareWith(ref)["values"].toList().isEmpty());
+        QVERIFY(b.canRedo());
+        b.undo();
+
+        QTemporaryDir dir;
+        const auto path = dir.filePath("reference.txt");
+        auto lines = Program::example().split('\n');
+        const auto first = std::find_if(lines.begin(), lines.end(), [](const QByteArray &line) {
+            return line.contains("LABEL, J1-001-J2-001");
+        });
+        QVERIFY(first != lines.end());
+        std::iter_swap(first, first + 1);
+        QVERIFY(write(path, lines.join('\n')));
+        const auto order = b.compareWith(path);
+        QVERIFY(order["values"].toList().isEmpty());
+        QCOMPARE(order["other"].toList().size(), 1);
+        lines.erase(first);
+        QVERIFY(write(path, lines.join('\n')));
+        const auto added = b.compareWith(path);
+        QCOMPARE(added["values"].toList().size(), 1);
+        QVERIFY(added["values"].toList().first().toMap()["before"].toString().isEmpty());
+        QVERIFY(added["other"].toList().isEmpty());
+        QVERIFY(!b.dirty());
+    }
+
+    void templatesArePortableNamesOnly() {
+        QTemporaryDir dir;
+        Backend b(nullptr, dir.path());
+        b.example();
+        const QVariantMap draft{{"J1-001", "AUX"}, {"J2-001", "AUX"}, {"J1-002", ""}};
+        QVERIFY(!b.saveTemplate("../bad", draft).isEmpty());
+        QVERIFY(!b.saveTemplate("Empty", {}).isEmpty());
+        QVERIFY(!b.saveTemplate("Duplicate pins", {{"J1-001", "A"}, {"J1-002", "A"}}).isEmpty());
+        QVERIFY(b.saveTemplate("Harness 1", draft).isEmpty());
+        QVERIFY(!b.saveTemplate("Harness 1", {{"J1-001", "OTHER"}}).isEmpty());
+        QFile file(dir.filePath("Harness 1.txt"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("J1-001, AUX-P\nJ2-001, AUX-S\n"));
+        file.close();
+        QVERIFY(!b.dirty() && !b.canUndo());
+        Backend next(nullptr, dir.path());
+        next.example();
+        QCOMPARE(next.pinTemplates(), QStringList{"Harness 1"});
+        const auto input = next.readTemplate("Harness 1");
+        QVERIFY(!input.contains("error"));
+        const auto plan = next.previewNames(input, {{"J1-001", "KEEP"}}, false, false, false);
+        QCOMPARE(plan["rows"].toList().size(), 1);
+        QCOMPARE(plan["updates"].toMap()["J2-001"].toString(), "AUX-S");
+        QVERIFY(!next.dirty());
+        next.hipotExample();
+        QVERIFY(next.saveTemplate("HiPot", {{"J1-001", "RUN"}}).isEmpty());
+        QCOMPARE(next.readTemplate("HiPot")["labels"].toMap()["J1-001"].toString(), "RUN-P");
+        next.wirelistExample();
+        QVERIFY(next.saveTemplate("Standalone", {}).isEmpty());
+        QCOMPARE(next.readTemplate("Standalone")["labels"].toMap(), next.view()["labels"].toMap());
+        QVERIFY(!next.dirty());
+        QVERIFY(next.removeTemplate("Harness 1").isEmpty());
+        QVERIFY(next.readTemplate("Harness 1").contains("error"));
+        QCOMPARE(next.pinTemplates().size(), 2);
+    }
+
+    void blankGridAndMeasurements() {
+        Backend b;
+        QTemporaryDir dir;
+        const auto path = dir.filePath("built.txt");
+        const QVariantMap blank{{"mode", "blank"}, {"rows", "1-12"}, {"columns", "1-12"}};
+        QVERIFY(!b.previewMatrix(blank).contains("error"));
+        QVERIFY(b.view().isEmpty());
+        QVERIFY(b.applyMatrix(blank));
+        QVERIFY(b.dirty() && !b.canUndo());
+        QCOMPARE(b.current().checks.size(), 0);
+        QCOMPARE(b.current().missing(), 144);
+        QVERIFY(!b.save(path));
+        QVERIFY(!QFile::exists(path));
+        QVERIFY(b.updateNames({{"J1-001", "A"}, {"J2-012", "B"}}));
+        const QVariantMap diagonal{{"mode", "matching"}, {"rows", "1-12"}, {"expected", "5"},
+                                   {"tolerance", "100"}, {"settle", "0.03"}};
+        QVERIFY(b.applyMatrix(diagonal));
+        QCOMPARE(b.current().checks.size(), 12);
+        QCOMPARE(b.current().index("J1-012", "J2-012"), 11);
+        QCOMPARE(b.current().index("J1-001", "J2-012"), -1);
+        QCOMPARE(b.view()["open"].toInt(), 0);
+        const auto initial = b.current().bytes();
+        const QVariantMap fill{{"mode", "pairs"}, {"rows", "1-12"}, {"columns", "1-12"},
+                               {"expected", "inf"}, {"tolerance", "20"}, {"settle", "0.06"}};
+        const auto preview = b.previewMatrix(fill);
+        QCOMPARE(preview["ids"].toStringList().size(), 132);
+        QCOMPARE(preview["skipped"].toInt(), 12);
+        QCOMPARE(b.current().bytes(), initial);
+        QVERIFY(b.applyMatrix(fill));
+        QCOMPARE(b.current().checks.size(), 144);
+        QCOMPARE(b.current().checks.first().expected, "5");
+        QCOMPARE(b.current().checks.last().expected, "INF");
+        QCOMPARE(b.view()["differentLabels"].toInt(), 0);
+        QVERIFY(b.save(path));
+        QVERIFY(!b.dirty());
+        const auto complete = b.current().bytes();
+        b.undo();
+        QCOMPARE(b.current().bytes(), initial);
+        b.redo();
+        QCOMPARE(b.current().bytes(), complete);
+        QVERIFY(!b.dirty());
+
+        Backend reopened;
+        QVERIFY(reopened.load(path));
+        auto extend = fill;
+        extend["mode"] = "extend";
+        extend["rows"] = extend["columns"] = "13-15";
+        const auto plan = reopened.previewMatrix(extend);
+        QCOMPARE(plan["ids"].toStringList().size(), 81);
+        QCOMPARE(plan["rowCount"].toInt(), 15);
+        QCOMPARE(plan["columnCount"].toInt(), 15);
+        QVERIFY(reopened.applyMatrix(extend));
+        QCOMPARE(reopened.current().checks.size(), 225);
+        QCOMPARE(reopened.current().missing(), 0);
+        QCOMPARE(reopened.view()["added"].toInt(), 81);
+        const auto comparison = reopened.compareWith(path);
+        QCOMPARE(comparison["values"].toList().size(), 81);
+        for (auto key : {"names", "codes", "other"}) QVERIFY(comparison[key].toList().isEmpty());
+        QVERIFY(!reopened.applyMatrix(extend));
+        reopened.undo();
+        QCOMPARE(reopened.current().bytes(), complete);
+        QVERIFY(!reopened.dirty() && !reopened.canUndo());
+    }
+
+    void fillExactSelectionAndUpdateInOneEdit() {
+        Backend b;
+        QVERIFY(b.applyMatrix({{"mode", "blank"}, {"rows", "1,25"}, {"columns", "3,14,25"}}));
+        const QVariantMap limits{{"expected", "42"}, {"tolerance", "5"}, {"settle", "0.1"}};
+        const QStringList corners{"J1-025-J2-003", "J1-001-J2-025"};
+        QVERIFY(b.updatePairs({}, limits, corners));
+        const auto original = b.current().bytes();
+        QCOMPARE(b.current().checks.first().id(), corners.last());
+        QCOMPARE(b.current().checks.last().id(), corners.first());
+        const QStringList gaps{"J1-025-J2-025", "J1-001-J2-003", "J1-001-J2-014"};
+        QVERIFY(!b.updatePairs({0}, {{"settle", "0.2"}}, gaps));
+        QVERIFY(!b.updatePairs({}, limits, gaps + corners));
+        QVERIFY(!b.updatePairs({}, limits, gaps + QStringList{"J1-002-J2-014"}));
+        auto opens = limits;
+        opens["expected"] = "inf";
+        const auto preview = b.previewPairs({0}, opens, gaps);
+        QCOMPARE(preview["added"].toInt(), 3);
+        QCOMPARE(preview["updated"].toInt(), 1);
+        QCOMPARE(preview["values"].toList().size(), 4);
+        QCOMPARE(b.current().bytes(), original);
+        QVERIFY(b.updatePairs({0}, opens, gaps));
+        QCOMPARE(b.current().missing(), 1);
+        QCOMPARE(b.current().checks.at(1).expected, "42");
+        QCOMPARE(b.current().checks.first().expected, "INF");
+        QCOMPARE(b.view()["differentLabels"].toInt(), 0);
+        QCOMPARE(b.current().checks.size(), 5);
+        for (int i = 2; i < 5; ++i) {
+            QVERIFY(gaps.contains(b.current().checks.at(i).id()));
+            QCOMPARE(b.current().checks.at(i).expected, "INF");
+        }
+        const auto filled = b.current().bytes();
+        b.undo();
+        QCOMPARE(b.current().bytes(), original);
+        b.redo();
+        QCOMPARE(b.current().bytes(), filled);
+    }
+
+    void asymmetricSparseMatrix() {
+        Backend b;
+        QVERIFY(b.applyMatrix({{"mode", "blank"}, {"rows", "3, 1"}, {"columns", "2,25"}}));
+        QVERIFY(b.updateNames({{"J2-025", "LAST"}}));
+        QVariantMap spec{{"mode", "pairs"}, {"rows", "1"}, {"columns", "2"}, {"expected", ".01"},
+                         {"tolerance", "2"}, {"settle", "0.02"}};
+        QVERIFY(b.applyMatrix(spec));
+        QVERIFY(b.current().exportError().contains("J2-025"));
+        const auto before = b.current().bytes();
+        for (const auto invalid : {"0", "26", "01,1", "1,2-4,4", "5-2", "1,", "-3", "1.5", "J2-001"}) {
+            spec["rows"] = invalid;
+            QVERIFY(b.previewMatrix(spec).contains("error"));
+            QVERIFY(!b.applyMatrix(spec));
+        }
+        spec["mode"] = "extend";
+        spec["rows"] = "3-4";
+        spec["columns"] = "";
+        spec["settle"] = "";
+        QVERIFY(!b.applyMatrix(spec));
+        QCOMPARE(b.current().bytes(), before);
+        spec["settle"] = "0.1";
+        QVERIFY(b.applyMatrix(spec));
+        QCOMPARE(b.current().checks.size(), 3);
+        QCOMPARE(b.current().index("J1-001", "J2-025"), -1);
+        QCOMPARE(b.current().index("J1-004", "J2-025"), 2);
+        QVERIFY(b.current().exportError().isEmpty());
+        spec["rows"] = "";
+        spec["columns"] = "5,6";
+        QVERIFY(b.applyMatrix(spec));
+        QCOMPARE(b.current().checks.size(), 9);
+        QCOMPARE(b.current().missing(), 3);
+        QVERIFY(b.updatePair(8, "10", "5", "0.4"));
+        QVERIFY(b.updateNames({{"J2-006", "NEW"}}));
+        Program check;
+        QCOMPARE(check.parse(b.current().bytes()), QString());
+        QCOMPARE(check.labels["J2-006"], "NEW-S");
+        QCOMPARE(check.checks.at(8).expected, "10");
+    }
+
+    void blankPreservesSetupAndProtectsUnsavedChanges() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("station.txt");
+        const auto station = Program::example().replace("CoilCheck.cmp", "Other.cmp").replace("\n", "\r\n");
+        QVERIFY(write(path, station));
+        Backend b;
+        QVERIFY(b.load(path));
+        QVERIFY(b.updateNames({{"J1-001", "OLD"}}));
+        const auto existing = b.current().bytes();
+        QSignalSpy discard(&b, &Backend::discardRequested);
+        QVERIFY(b.applyMatrix({{"mode", "blank"}, {"rows", "12"}, {"columns", "15"}}));
+        QCOMPARE(discard.count(), 1);
+        QCOMPARE(b.current().bytes(), existing);
+        b.confirmOpen();
+        QVERIFY(!b.current().exampleSetup());
+        QVERIFY(b.current().labels.isEmpty() && b.current().checks.isEmpty());
+        QVERIFY(b.dirty() && !b.canUndo());
+        QVERIFY(b.applyMatrix({{"mode", "pairs"}, {"rows", "12"}, {"columns", "15"},
+                               {"expected", "200"}, {"tolerance", "1"}, {"settle", "0.2"}}));
+        const auto data = b.current().bytes();
+        QVERIFY(data.contains("Other.cmp"));
+        QCOMPARE(data.count('\n'), data.count("\r\n"));
+        QCOMPARE(data.count("CUSTOMCOMPONENT,"), 1);
+        QVERIFY(b.save(dir.filePath("ready.txt")));
+        QVERIFY(b.load(path));
+        QCOMPARE(b.current().bytes(), station);
+    }
+
     void pickerProtectsChanges() {
         class FakePicker : public FilePicker {
         public:
             QUrl suggestion;
             void openProgram() override {}
+            void openComparison() override {}
+            void openSetup() override {}
             void openNames() override {}
             void exportProgram(const QUrl &url) override {suggestion=url;}
         } picker;
@@ -741,38 +1073,344 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void newProgramAndExtendInWindow() {
+        TestWindow ui;
+        QVERIFY(ui.open());
+        auto *window = ui.window;
+        auto *matrix = window->findChild<QObject *>("matrixPanel");
+        auto *review = window->findChild<QObject *>("review");
+        QVERIFY(matrix && review);
+        auto fill = [&](const QString &name, const QString &text) {
+            auto *field = item(window->contentItem(), name);
+            QVERIFY2(field && field->isVisible(), qPrintable(name));
+            field->setProperty("text", text);
+        };
+        auto limits = [&] {
+            fill("newExpected", "42");
+            fill("newTolerance", "5");
+            fill("newSettle", "0.03");
+        };
+        ui.click("newBlank");
+        QTRY_VERIFY(matrix->property("opened").toBool());
+        fill("matrixPins", "1-2");
+        fill("matrixSockets", "1-3");
+        ui.click("confirmMatrix");
+        QTRY_VERIFY(!matrix->property("visible").toBool());
+        QCOMPARE(ui.backend.current().missing(), 6);
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(review->property("opened").toBool());
+        auto *save = item(window->contentItem(), "exportCopy");
+        QVERIFY(save && !save->isEnabled());
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(review->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!review->property("visible").toBool());
+        ui.click("cell-1-2");
+        QTRY_VERIFY(matrix->property("opened").toBool());
+        auto *preview = item(window->contentItem(), "matrixPreview");
+        QVERIFY(preview);
+        QCOMPARE(preview->property("count").toInt(), 1);
+        limits();
+        ui.click("confirmMatrix");
+        QTRY_VERIFY(!matrix->property("visible").toBool());
+        QCOMPARE(ui.backend.current().checks.first().id(), "J1-002-J2-003");
+        ui.click("addChecks");
+        QTRY_VERIFY(matrix->property("opened").toBool());
+        QCOMPARE(preview->property("count").toInt(), 5);
+        ui.click("pattern-extend");
+        fill("matrixPins", "13-15");
+        fill("matrixSockets", "13-15");
+        ui.click("pattern-pairs");
+        QCOMPARE(preview->property("count").toInt(), 5);
+        ui.click("pattern-extend");
+        limits();
+        QCOMPARE(preview->property("count").toInt(), 24);
+        ui.click("confirmMatrix");
+        QTRY_VERIFY(!matrix->property("visible").toBool());
+        QTRY_COMPARE(window->property("selected").toInt(), 1);
+        QCOMPARE(ui.backend.current().checks.size(), 25);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(ui.backend.current().checks.size(), 1);
+        QTRY_COMPARE(window->property("selected").toInt(), 0);
+        QCOMPARE(item(window->contentItem(), "expected")->property("text").toString(), "42");
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(review->property("opened").toBool());
+        QVERIFY(save->isEnabled());
+        const auto path = ui.dir.filePath("station.txt");
+        QVERIFY(write(path, Program::example().replace("CoilCheck.cmp", "Other.cmp")));
+        ui.picker.input = QUrl::fromLocalFile(path);
+        ui.click("useStationSetup");
+        QTRY_VERIFY(!ui.backend.current().exampleSetup());
+        QCOMPARE(ui.backend.current().checks.size(), 1);
+        QCOMPARE(ui.backend.current().checks.first().id(), "J1-002-J2-003");
+        const auto file = ui.dir.filePath("saved.txt");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!review->property("visible").toBool());
+        QVERIFY(!QFile::exists(file));
+        emit ui.picker.exportSelected(QUrl::fromLocalFile(file));
+        QVERIFY2(QFile::exists(file), qPrintable(ui.backend.message()));
+        QVERIFY(!ui.backend.dirty());
+        Backend reopened;
+        QVERIFY(reopened.load(file));
+        QCOMPARE(reopened.current().bytes(), ui.backend.current().bytes());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void enterAndBulkEmptyInWindow() {
+        TestWindow ui;
+        QVERIFY(ui.open());
+        auto *window = ui.window;
+        auto *root = window->contentItem();
+        auto *panel = window->findChild<QObject *>("matrixPanel");
+        auto *changes = window->findChild<QObject *>("changePanel");
+        auto *pins = window->findChild<QObject *>("pins");
+        auto *bulk = item(root, "bulkEditor");
+        QVERIFY(panel && changes && pins && bulk);
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
+        QTRY_VERIFY(panel->property("opened").toBool());
+        auto *rows = item(root, "matrixPins");
+        auto *columns = item(root, "matrixSockets");
+        QVERIFY(rows && columns);
+        rows->setProperty("text", "26");
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(panel->property("opened").toBool());
+        rows->setProperty("text", "1,25");
+        columns->setProperty("text", "3,14,25");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!panel->property("visible").toBool());
+        QCOMPARE(ui.backend.current().missing(), 6);
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
+        QTRY_VERIFY(bulk->isVisible());
+        ui.click("select-empty");
+        QTRY_COMPARE(bulk->property("cells").value<QJSValue>().property("length").toInt(), 6);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!bulk->isVisible());
+        ui.click("cell-0-0", Qt::ControlModifier);
+        ui.click("cell-1-1", Qt::ShiftModifier);
+        ui.click("cell-0-1");
+        QTRY_COMPARE(bulk->property("cells").value<QJSValue>().property("length").toInt(), 3);
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), "bulkExpected");
+        QTest::keyClick(window, Qt::Key_4);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(!changes->property("visible").toBool());
+        QCOMPARE(window->activeFocusItem()->objectName(), "bulkTolerance");
+        QTest::keyClick(window, Qt::Key_5);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(window->activeFocusItem()->objectName(), "bulkSettle");
+        QTest::keyClick(window, Qt::Key_0);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(changes->property("opened").toBool());
+        QCOMPARE(ui.backend.current().missing(), 6);
+        QKeyEvent heldEnter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true);
+        QCoreApplication::sendEvent(window, &heldEnter);
+        QVERIFY(changes->property("opened").toBool());
+        QCOMPARE(ui.backend.current().missing(), 6);
+        QTest::keyClick(window, Qt::Key_Enter, Qt::KeypadModifier);
+        QTRY_VERIFY(!changes->property("visible").toBool() && !bulk->isVisible());
+        const auto &checks = ui.backend.current().checks;
+        QCOMPARE(checks.size(), 3);
+        QCOMPARE(checks.at(0).id(), "J1-001-J2-003");
+        QCOMPARE(checks.at(1).id(), "J1-025-J2-003");
+        QCOMPARE(checks.at(2).id(), "J1-025-J2-014");
+        ui.click("cell--1-1");
+        QTRY_VERIFY(pins->property("opened").toBool());
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), "pin-J2-014");
+        QTest::keyClick(window, Qt::Key_R);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!pins->property("visible").toBool());
+        QCOMPARE(ui.backend.view()["labels"].toMap()["J2-014"].toString(), "r-S");
+        ui.backend.undo();
+        ui.backend.undo();
+        QCOMPARE(ui.backend.current().missing(), 6);
+        ui.click("fillEmpty");
+        QTRY_COMPARE(bulk->property("cells").value<QJSValue>().property("length").toInt(), 6);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!bulk->isVisible());
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_VERIFY(bulk->isVisible());
+        QTRY_COMPARE(bulk->property("cells").value<QJSValue>().property("length").toInt(), 6);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!bulk->isVisible());
+        ui.click("cell-1-2");
+        QTRY_VERIFY(panel->property("opened").toBool());
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), "newExpected");
+        for (auto key : {Qt::Key_9, Qt::Key_Return, Qt::Key_2, Qt::Key_Return, Qt::Key_0, Qt::Key_Return})
+            QTest::keyClick(window, key);
+        QTRY_VERIFY(!panel->property("visible").toBool());
+        QCOMPARE(ui.backend.current().missing(), 5);
+        ui.click("cell-0-1");
+        QTRY_VERIFY(panel->property("opened").toBool());
+        ui.click("useSelectedValues");
+        QTest::keyClick(window, Qt::Key_Enter, Qt::KeypadModifier);
+        QTRY_VERIFY(!panel->property("visible").toBool());
+        QCOMPARE(ui.backend.current().checks.last().expected, "9");
+        QCOMPARE(ui.backend.current().checks.last().id(), "J1-001-J2-014");
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void dragMixedSelectionInWindow() {
+        TestWindow ui;
+        auto &b = ui.backend;
+        QVERIFY(b.applyMatrix({{"mode", "blank"}, {"rows", "1-3"}, {"columns", "1-3"}}));
+        QVERIFY(b.updatePairs({}, {{"expected", "42"}, {"tolerance", "5"}, {"settle", "0.1"}}, {"J1-001-J2-001"}));
+        const auto before = b.current().bytes();
+        QVERIFY(ui.open());
+        auto *window = ui.window;
+        auto *root = window->contentItem();
+        auto *bulk = item(root, "bulkEditor");
+        auto *changes = window->findChild<QObject *>("changePanel");
+        auto *first = item(root, "cell-0-0");
+        auto *last = item(root, "cell-1-1");
+        auto *include = item(root, "includeExisting");
+        QVERIFY(bulk && changes && first && last && include);
+        const auto start = first->mapToScene(first->boundingRect().center()).toPoint();
+        const auto end = last->mapToScene(last->boundingRect().center()).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(window, end);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, end);
+        QTRY_VERIFY(bulk->isVisible() && include->isVisible());
+        QCOMPARE(bulk->property("cells").value<QJSValue>().property("length").toInt(), 4);
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), "bulkExpected");
+        for (auto key : {Qt::Key_8, Qt::Key_Return, Qt::Key_3, Qt::Key_Return, Qt::Key_0, Qt::Key_Return})
+            QTest::keyClick(window, key);
+        QTRY_VERIFY(changes->property("opened").toBool());
+        auto *rows = item(root, "comparisonRows");
+        QVERIFY(rows);
+        QTRY_COMPARE(rows->property("count").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!changes->property("visible").toBool());
+        QVERIFY(bulk->isVisible());
+        ui.click("includeExisting");
+        ui.click("previewBulk");
+        QTRY_VERIFY(changes->property("opened").toBool());
+        QTRY_COMPARE(rows->property("count").toInt(), 4);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!bulk->isVisible() && !changes->property("visible").toBool());
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), "canvas");
+        QCOMPARE(b.current().checks.size(), 4);
+        QCOMPARE(b.current().checks.first().expected, "8");
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(b.current().bytes(), before);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTRY_VERIFY(bulk->isVisible() && include->isVisible());
+        ui.click("reuseBulkValues");
+        QCOMPARE(item(root, "bulkExpected")->property("text").toString(), "42");
+        QTest::keyClick(window, Qt::Key_7);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(changes->property("opened").toBool());
+        QTRY_COMPARE(rows->property("count").toInt(), 8);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!bulk->isVisible() && !changes->property("visible").toBool());
+        QCOMPARE(b.current().checks.size(), 9);
+        QCOMPARE(b.current().checks.first().expected, "42");
+        QCOMPARE(b.current().checks.last().expected, "7");
+        QCOMPARE(b.current().checks.last().settle, "0.1");
+        b.undo();
+        QCOMPARE(b.current().bytes(), before);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void bulkEditAndCompareInWindow() {
+        TestWindow ui;
+        ui.backend.example();
+        QVERIFY(ui.open());
+        auto *window = ui.window;
+        auto &backend = ui.backend;
+        auto *changes = window->findChild<QObject *>("changePanel");
+        auto *bulk = item(window->contentItem(), "bulkEditor");
+        QVERIFY(changes && bulk);
+        ui.click("startBulk");
+        QTRY_VERIFY(bulk->isVisible());
+        ui.click("cell-0-0");
+        ui.click("cell-1-1", Qt::ShiftModifier);
+        QTRY_COMPARE(bulk->property("indices").value<QJSValue>().property("length").toInt(), 4);
+        ui.click("clearSelection");
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), "canvas");
+        ui.click("cell-0--1");
+        QTRY_COMPARE(bulk->property("indices").value<QJSValue>().property("length").toInt(), 13);
+        QCOMPARE(window->activeFocusItem()->objectName(), "canvas");
+        ui.click("select-resistance");
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), "bulkExpected");
+        auto *bulkTime = item(window->contentItem(), "bulkSettle");
+        QVERIFY(bulkTime);
+        bulkTime->setProperty("text", "0.07");
+        ui.click("previewBulk");
+        QTRY_VERIFY(changes->property("opened").toBool());
+        auto *rows = item(window->contentItem(), "comparisonRows");
+        QVERIFY(rows);
+        QTRY_COMPARE(rows->property("count").toInt(), 20);
+        QVERIFY(!backend.dirty());
+        ui.click("group-2");
+        QTRY_COMPARE(rows->property("count").toInt(), 169);
+        ui.click("confirmBulk");
+        QTRY_VERIFY(!bulk->isVisible() && !changes->property("visible").toBool());
+        QCOMPARE(backend.view()["edited"].toInt(), 20);
+        const auto original = ui.dir.filePath("original.txt");
+        QVERIFY(write(original, Program::example()));
+        ui.picker.input = QUrl::fromLocalFile(original);
+        ui.click("compare");
+        QTRY_VERIFY(changes->property("opened").toBool());
+        QTRY_COMPARE(rows->property("count").toInt(), 20);
+        ui.click("closeComparison");
+        QTRY_VERIFY(!changes->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(!backend.dirty());
+        QCOMPARE(backend.current().bytes(), Program::example());
+        ui.click("cell-0-1", Qt::ControlModifier);
+        QTRY_VERIFY(bulk->isVisible());
+        QTRY_COMPARE(bulk->property("indices").value<QJSValue>().property("length").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!bulk->isVisible());
+        QVERIFY(!backend.dirty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void saveAndReuseTemplateInWindow() {
+        TestWindow ui;
+        ui.backend.example();
+        QVERIFY(ui.open());
+        auto *window = ui.window;
+        auto &backend = ui.backend;
+        auto *copy = window->findChild<QObject *>("copyNames");
+        auto *pinDialog = window->findChild<QObject *>("pins");
+        QVERIFY(copy && pinDialog);
+        QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+        QTRY_VERIFY(pinDialog->property("opened").toBool());
+        auto *firstName = item(window->contentItem(), "pin-J1-001");
+        QVERIFY(firstName);
+        firstName->setProperty("text", "AUX");
+        ui.click("templates");
+        auto *templates = window->findChild<QObject *>("templatePanel");
+        QVERIFY(templates);
+        QTRY_VERIFY(templates->property("opened").toBool());
+        auto *templateName = item(window->contentItem(), "templateName");
+        QVERIFY(templateName);
+        templateName->setProperty("text", "Example");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.pinTemplates(), QStringList{"Example"});
+        ui.click("closeTemplates");
+        QTRY_VERIFY(!templates->property("visible").toBool());
+        firstName->setProperty("text", "");
+        ui.click("templates");
+        QTRY_VERIFY(templates->property("opened").toBool());
+        ui.click("useTemplate-Example");
+        QTRY_VERIFY(copy->property("opened").toBool());
+        ui.click("useNames");
+        QTRY_VERIFY(!copy->property("visible").toBool());
+        QCOMPARE(firstName->property("text").toString(), "AUX-P");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!pinDialog->property("visible").toBool());
+        QVERIFY(!backend.dirty());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
-        // A temp language and theme, so the test never depends on the desktop's.
-        QTemporaryDir dir;
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
-        Theme theme(dir.path());
-        class Picker : public FilePicker {
-          public:
-            QUrl input;
-            void openProgram() override {}
-            void openNames() override { emit namesSelected(input); }
-            void exportProgram(const QUrl &) override {}
-        } picker;
-        Backend backend(&picker);
-
-        QQmlApplicationEngine engine;
-        QStringList warnings;
-        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
-            for (const auto &error : errors)
-                warnings << error.toString();
-        });
-        engine.rootContext()->setContextProperty("translator", &translator);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("backend", &backend);
-        engine.load(QUrl("qrc:/Main.qml"));
-        QVERIFY(!engine.rootObjects().isEmpty());
-        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-        window->requestActivate();
-        QVERIFY(QTest::qWaitForWindowActive(window));
-
+        TestWindow ui;
+        QVERIFY(ui.open());
+        auto *window = ui.window;
+        auto &backend = ui.backend;
+        auto &dir = ui.dir;
+        auto &picker = ui.picker;
         const auto path = dir.filePath("review.txt");
         QVERIFY(write(path,hipotExample()));
         QVERIFY(backend.load(path,Backend::Mode::Auto));
@@ -814,12 +1452,6 @@ private slots:
         QTRY_COMPARE(voltage->property("text").toString(),QString("200"));
         auto *wirePopup = window->findChild<QObject *>("wireEditor");
         QVERIFY(wirePopup);
-        auto click = [&](const QString &name) {
-            auto *button = item(window->contentItem(),name);
-            QVERIFY(button && button->isVisible() && button->isEnabled());
-            QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,
-                              button->mapToScene(button->boundingRect().center()).toPoint());
-        };
         const auto before = backend.view();
         const auto donor = dir.filePath("names.txt");
         QVERIFY(write(donor, "NETNAMES\nBEGIN\n  MOTOR, J1-001\nEND\nCUSTOM_LABELS\nBEGIN\n"
@@ -833,31 +1465,31 @@ private slots:
         auto *draft = item(window->contentItem(), "pin-J1-001");
         QVERIFY(draft);
         draft->setProperty("text", "TEMP");
-        click("copyFromFile");
+        ui.click("copyFromFile");
         QTRY_VERIFY(copy->property("opened").toBool());
         auto *preview = item(window->contentItem(), "namePreview");
         QVERIFY(preview);
         QTRY_COMPARE(preview->property("count").toInt(), 1);
-        click("replaceNames");
+        ui.click("replaceNames");
         QTRY_COMPARE(preview->property("count").toInt(), 3);
-        click("includeUnused");
+        ui.click("includeUnused");
         QTRY_COMPARE(preview->property("count").toInt(), 4);
-        click("useNets");
+        ui.click("useNets");
         QTRY_COMPARE(preview->property("count").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!copy->property("visible").toBool());
         QVERIFY(pinDialog->property("opened").toBool());
         QCOMPARE(draft->property("text").toString(), QString("TEMP"));
         QCOMPARE(backend.view(), before);
-        click("copyFromFile");
+        ui.click("copyFromFile");
         QTRY_VERIFY(copy->property("opened").toBool());
         QTRY_COMPARE(preview->property("count").toInt(), 1);
-        click("useNames");
+        ui.click("useNames");
         QTRY_VERIFY(!copy->property("visible").toBool());
         QCOMPARE(draft->property("text").toString(), QString("TEMP"));
         QCOMPARE(item(window->contentItem(), "pin-J2-001")->property("text").toString(), QString("RUN-S"));
         QCOMPARE(backend.view(), before);
-        click("applyNames");
+        ui.click("applyNames");
         QTRY_VERIFY(!pinDialog->property("visible").toBool());
         QCOMPARE(backend.view()["labels"].toMap().size(), 3);
         backend.undo();
@@ -868,7 +1500,7 @@ private slots:
         QVERIFY(to);
         QCOMPARE(to->property("currentIndex").toInt(),0);
         to->setProperty("currentIndex",24);
-        click("addWire");
+        ui.click("addWire");
         auto *steps = item(window->contentItem(),"wireSteps");
         QVERIFY(steps);
         QTRY_COMPARE(steps->property("count").toInt(),4);
@@ -879,12 +1511,12 @@ private slots:
         QTest::keyClick(window,Qt::Key_Escape);
         QTRY_VERIFY(!wirePopup->property("visible").toBool());
         QCOMPARE(backend.view(),before);
-        click("editWires");
+        ui.click("editWires");
         QTRY_VERIFY(wirePopup->property("opened").toBool());
         QTRY_COMPARE(steps->property("count").toInt(),3);
         to->setProperty("currentIndex",24);
-        click("replaceWire");
-        click("applyWires");
+        ui.click("replaceWire");
+        QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(!wirePopup->property("visible").toBool());
         QCOMPARE(backend.view()["wires"].toStringList()[0],QString("J1-001,J2-025"));
         QCOMPARE(backend.view()["netChanges"].toStringList().size(),4);
@@ -902,17 +1534,17 @@ private slots:
         QVERIFY(pin);
         pin->setProperty("text","RETURN");
         QVERIFY(QMetaObject::invokeMethod(names,"fill"));
-        click("applyNames");
+        ui.click("applyNames");
         QTRY_VERIFY(!names->property("visible").toBool());
         QCOMPARE(backend.view()["labels"].toMap()["J1-001"].toString(),QString("RETURN-P"));
         QCOMPARE(backend.view()["labels"].toMap().size(),5);
         QTest::keyClick(window,Qt::Key_Z,Qt::ControlModifier);
         QTest::keyClick(window,Qt::Key_Z,Qt::ControlModifier);
         QTRY_COMPARE(backend.view(),before);
-        click("editWires");
+        ui.click("editWires");
         QTRY_VERIFY(wirePopup->property("opened").toBool());
-        click("removeWire");
-        click("applyWires");
+        ui.click("removeWire");
+        ui.click("applyWires");
         QTRY_VERIFY(!wirePopup->property("visible").toBool());
         QCOMPARE(backend.view()["wireCount"].toInt(),2);
         backend.undo();
@@ -924,15 +1556,16 @@ private slots:
         QTRY_VERIFY(item(window->contentItem(), "standaloneReview")->isVisible());
         QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
         QTRY_VERIFY(pinDialog->property("opened").toBool());
-        click("copyFromFile");
+        ui.click("copyFromFile");
         QTRY_VERIFY(copy->property("opened").toBool());
         QTRY_COMPARE(preview->property("count").toInt(), 2);
         QVERIFY(!item(window->contentItem(), "useNames")->isEnabled()); // Both pins would be RUN.
-        click("useNets");
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(copy->property("opened").toBool());
+        ui.click("useNets");
         QTRY_COMPARE(preview->property("count").toInt(), 1);
-        click("useNames");
+        QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(!copy->property("visible").toBool());
-        click("applyNames");
         QTRY_VERIFY(!pinDialog->property("visible").toBool());
         QCOMPARE(backend.view()["labels"].toMap()["J1-001"].toString(), QString("MOTOR"));
         QVERIFY(backend.dirty());
@@ -951,12 +1584,15 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!netDialog->property("visible").toBool());
         QCOMPARE(backend.view(), labeled);
-        click("editStandaloneNets");
+        ui.click("netRow-1");
         QTRY_VERIFY(netDialog->property("opened").toBool());
+        QVERIFY(editor->property("cursorPosition").toInt() > 0);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(editor->property("text").toString().contains("\n\n"));
         editor->setProperty("text", "1 J1-001 J2-003\n2 J1-003 J2-001");
         QTRY_VERIFY(applyNets->isEnabled());
         QTRY_COMPARE(item(window->contentItem(), "netPreview")->property("count").toInt(), 2);
-        click("applyStandaloneNets");
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
         QTRY_VERIFY(!netDialog->property("visible").toBool());
         QCOMPARE(backend.view()["netChanges"].toStringList().size(), 2);
         QCOMPARE(backend.view()["labels"], labeled["labels"]);
@@ -982,13 +1618,13 @@ private slots:
         auto *label = item(window->contentItem(), "stepLabel");
         QVERIFY(label);
         QCOMPARE(label->property("text").toString(), QString("J1-001-J2-001"));
-        click("regenerateLabel");
+        ui.click("regenerateLabel");
         QTRY_COMPARE(label->property("text").toString(), QString("cmpCoilRes(..KZJY8V..)"));
         QTRY_COMPARE(backend.current().bytes().count("LABEL, cmpCoilRes(.."), 1);
         QVERIFY(backend.current().bytes().contains("LABEL, cmpCoilRes(..KZJY8V..)"));
         QTest::keyClick(window,Qt::Key_S,Qt::ControlModifier);
         QTRY_VERIFY(review->property("opened").toBool());
-        click("regenerateAllLabels");
+        ui.click("regenerateAllLabels");
         QTRY_COMPARE(backend.current().bytes().count("LABEL, cmpCoilRes(.."), 169);
         QTRY_COMPARE(item(window->contentItem(), "reviewChanges")->property("count").toInt(), 169);
         QTest::keyClick(window,Qt::Key_Escape);
@@ -1020,7 +1656,7 @@ private slots:
         QTRY_VERIFY(window->activeFocusItem());
         QCOMPARE(window->activeFocusItem()->objectName(),QString("pin-J1-001"));
         for (auto key: {Qt::Key_G,Qt::Key_N,Qt::Key_D}) QTest::keyClick(window,key,Qt::ShiftModifier);
-        QTest::keyClick(window,Qt::Key_Return);
+        QTest::keyClick(window,Qt::Key_Tab);
         QCOMPARE(window->activeFocusItem()->objectName(),QString("pin-J2-001"));
         QVERIFY(QMetaObject::invokeMethod(pinPopup,"fill"));
         auto *applyNames=item(window->contentItem(),"applyNames");
@@ -1040,8 +1676,7 @@ private slots:
         QTRY_VERIFY(!discard->property("visible").toBool());
         QVERIFY(window->isVisible());
         QVERIFY(backend.dirty());
-        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
-        QCoreApplication::removeTranslator(&translator);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
 

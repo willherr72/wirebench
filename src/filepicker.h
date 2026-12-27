@@ -13,12 +13,16 @@ public:
     virtual ~FilePicker() = default;
 
     virtual void openProgram() = 0;
+    virtual void openComparison() = 0;
+    virtual void openSetup() = 0;
     virtual void openNames() = 0;
     virtual void exportProgram(const QUrl &suggestedUrl) = 0;
 
 signals:
     void namesSelected(const QUrl &url);
     void openSelected(const QUrl &url);
+    void comparisonSelected(const QUrl &url);
+    void setupSelected(const QUrl &url);
     void exportSelected(const QUrl &url);
     void failed(const QString &message);
 };
